@@ -11,11 +11,12 @@ import {
 } from '../services/notification.service.js';
 
 const ELIGIBLE_STATUS_FILTER = { accountStatus: { $nin: ['BLOCKED', 'SUSPENDED'] } };
+const adminIdFor = (req) => req.user.id || 'env-admin';
 
 async function recordAdminNotificationAction(req, notification, action, metadata = {}) {
   try {
     await AuditLog.create({
-      adminId: req.user.username || req.user.email || req.user.id,
+      adminId: adminIdFor(req),
       targetId: notification._id,
       targetType: 'NOTIFICATION',
       action,
@@ -105,8 +106,8 @@ export async function createBroadcastNotification(req, res, next) {
       category: req.body.category?.trim() || 'general',
       priority: req.body.priority || 'normal',
       audienceRoles: parseAudience(req.body.audience),
-      senderAdminId: req.user.username,
-      adminId: req.user.username,
+      senderAdminId: adminIdFor(req),
+      adminId: adminIdFor(req),
       createdAt,
       expiresAt: broadcastExpiry(createdAt)
     });
@@ -141,8 +142,8 @@ export async function createIndividualNotification(req, res, next) {
       body: req.body.body.trim(),
       category: req.body.category?.trim() || 'general',
       priority: req.body.priority || 'normal',
-      senderAdminId: req.user.username,
-      adminId: req.user.username,
+      senderAdminId: adminIdFor(req),
+      adminId: adminIdFor(req),
       isRead: false,
       viewedAt: null,
       expiresAt: null

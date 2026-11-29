@@ -9,7 +9,7 @@ const MODELS = {
 const VALID_STATUSES = new Set(['ACTIVE', 'BLOCKED', 'RESTRICTED', 'SUSPENDED']);
 
 function adminId(req) {
-  return req.user?.username || req.user?.email || req.user?.id || 'admin';
+  return req.user?.id || 'env-admin';
 }
 
 function badRequest(message) {

@@ -1,5 +1,12 @@
-import { Bell, ChevronDown, Menu, Moon, Search, Sun, UserRound, LogOut } from 'lucide-react';
-import { GlassDropdown, GlassInput } from './GlassPrimitives.jsx';
+import { Bell, ChevronDown, Menu, UserRound, LogOut } from 'lucide-react';
+import {
+  GlassDropdown,
+  GlassSearch,
+  GlassTooltip,
+  LiquidGlareLayer,
+  LiquidThemeIcon,
+  handleLiquidGlareMove
+} from './GlassPrimitives.jsx';
 
 export default function GlassTopbar({
   pageTitle,
@@ -19,25 +26,36 @@ export default function GlassTopbar({
   const initials = String(user?.name || user?.email || 'V').trim().charAt(0).toUpperCase();
 
   return (
-    <header className="workspace-topbar glass">
+    <header
+      className="workspace-topbar glass glass-tier-primary is-glare-target"
+      onPointerMove={handleLiquidGlareMove}
+    >
+      <LiquidGlareLayer />
       <button className="icon-button mobile-menu-button" type="button" onClick={onOpenMobileNav} aria-label="Open navigation">
         <Menu size={19} />
       </button>
       <div className="workspace-heading">
         <h1>{pageTitle}</h1>
       </div>
-      <label className="workspace-search glass" aria-label="Search projects">
-        <Search size={17} aria-hidden="true" />
-        <GlassInput type="search" value={projectSearch} onChange={(event) => setProjectSearch(event.target.value)} placeholder="Search projects..." />
-      </label>
+      <GlassSearch
+        className="workspace-search"
+        label="Search projects"
+        value={projectSearch}
+        onChange={(event) => setProjectSearch(event.target.value)}
+        placeholder="Search projects..."
+      />
       <div className="workspace-actions">
-        <button className="icon-button notification-button" type="button" onClick={() => onNavigate('notifications')} aria-label={unreadCount ? `${unreadCount} unread notifications` : 'Notifications'}>
-          <Bell size={18} />
-          {unreadCount > 0 ? <span className="notification-dot" aria-hidden="true" /> : null}
-        </button>
-        <button className="icon-button" type="button" onClick={() => setBright((value) => !value)} aria-label={bright ? 'Switch to dark theme' : 'Switch to light theme'}>
-          {bright ? <Moon size={18} /> : <Sun size={18} />}
-        </button>
+        <GlassTooltip label={unreadCount ? `${unreadCount} unread notifications` : 'Notifications'}>
+          <button className="icon-button notification-button" type="button" onClick={() => onNavigate('notifications')} aria-label={unreadCount ? `${unreadCount} unread notifications` : 'Notifications'}>
+            <Bell size={18} />
+            {unreadCount > 0 ? <span className="notification-dot" aria-hidden="true" /> : null}
+          </button>
+        </GlassTooltip>
+        <GlassTooltip label={bright ? 'Switch to dark mode' : 'Switch to light mode'}>
+          <button className="icon-button theme-btn" type="button" onClick={() => setBright((value) => !value)} aria-label={bright ? 'Switch to dark theme' : 'Switch to light theme'}>
+            <LiquidThemeIcon isDark={!bright} size={18} />
+          </button>
+        </GlassTooltip>
         <GlassDropdown open={profileOpen} onOpenChange={setProfileOpen}>
           <button className="profile-menu-trigger" type="button" onClick={() => setProfileOpen((open) => !open)} aria-expanded={profileOpen} aria-haspopup="menu">
             <span className="profile-avatar" aria-hidden="true">{initials}</span>

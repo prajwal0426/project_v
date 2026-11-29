@@ -1,6 +1,8 @@
 import mongoose from 'mongoose';
+import { controlConnection, coreConnection, vaultConnection } from '../config/databases.js';
 
 const { ObjectId } = mongoose.Schema.Types;
+const register = (connection, name, schema) => connection.models[name] || connection.model(name, schema);
 
 const money = {
   type: Number,
@@ -39,10 +41,8 @@ const userSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, maxlength: 160 },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 255 },
-    passwordHash: { type: String, required: function passwordRequired() { return !this.googleSubject; }, select: false },
-    googleSubject: { type: String, unique: true, sparse: true, select: false },
     legacyPostgresId: { type: String, unique: true, sparse: true, select: false },
-    dateOfBirth: { type: Date, required: function dateOfBirthRequired() { return !this.googleSubject; } },
+    dateOfBirth: { type: Date },
     governmentIdFile: String,
     idVerificationStatus: { type: String, default: 'pending' },
     role: { type: String, default: 'user' },
@@ -52,13 +52,13 @@ const userSchema = new mongoose.Schema(
   { timestamps: true }
 );
 userSchema.index({ accountStatus: 1, createdAt: -1 });
+const UserModel = register(coreConnection, 'User', userSchema);
 
 // ─── Company ─────────────────────────────────────────────────────────────────
 const companySchema = new mongoose.Schema(
   {
     name: { type: String, required: true, maxlength: 180 },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 255 },
-    passwordHash: { type: String, required: true, select: false },
     legacyPostgresId: { type: String, unique: true, sparse: true, select: false },
     verificationFile: String,
     profile: String,
@@ -70,11 +70,23 @@ const companySchema = new mongoose.Schema(
   { timestamps: true }
 );
 companySchema.index({ accountStatus: 1, createdAt: -1 });
+const CompanyModel = register(controlConnection, 'Company', companySchema);
+
+const credentialSchema = new mongoose.Schema({
+  accountType: { type: String, enum: ['user', 'company'], required: true },
+  accountId: { type: ObjectId, required: true },
+  normalizedEmail: { type: String, required: true, lowercase: true, trim: true, maxlength: 255 },
+  passwordHash: { type: String, select: false },
+  googleSubject: { type: String, select: false }
+}, { timestamps: true });
+credentialSchema.index({ normalizedEmail: 1 }, { unique: true });
+credentialSchema.index({ accountType: 1, accountId: 1 }, { unique: true });
+credentialSchema.index({ googleSubject: 1 }, { unique: true, sparse: true });
 
 // ─── Project ──────────────────────────────────────────────────────────────────
 const projectSchema = new mongoose.Schema(
   {
-    companyId: { type: ObjectId, ref: 'Company', required: true, index: true },
+    companyId: { type: ObjectId, ref: CompanyModel, required: true, index: true },
     title: { type: String, required: true, maxlength: 180 },
     description: String,
     difficulty: { type: String, enum: ['easy', 'medium', 'hard'], required: true },
@@ -89,12 +101,13 @@ const projectSchema = new mongoose.Schema(
   { timestamps: true }
 );
 projectSchema.index({ status: 1, createdAt: -1 });
+const ProjectModel = register(coreConnection, 'Project', projectSchema);
 
 // ─── Submission ───────────────────────────────────────────────────────────────
 const submissionSchema = new mongoose.Schema(
   {
-    projectId: { type: ObjectId, ref: 'Project', required: true, index: true },
-    userId: { type: ObjectId, ref: 'User', required: true, index: true },
+    projectId: { type: ObjectId, ref: ProjectModel, required: true, index: true },
+    userId: { type: ObjectId, ref: UserModel, required: true, index: true },
     fileUrl: String,
     status: { type: String, enum: ['submitted', 'approved', 'rejected'], default: 'submitted' },
     feedback: String,
@@ -128,12 +141,18 @@ rankingSchema.index({ month: 1, totalScore: -1 });
 // ─── Wallet ──────────────────────────────────────────────────────────────────
 const walletSchema = new mongoose.Schema(
   {
-    userId: { type: ObjectId, ref: 'User', unique: true, sparse: true },
-    companyId: { type: ObjectId, ref: 'Company', unique: true, sparse: true },
+    userId: { type: ObjectId, ref: UserModel, unique: true, sparse: true },
+    companyId: { type: ObjectId, ref: CompanyModel, unique: true, sparse: true },
     coinBalance: { type: Number, default: 0, min: 0, validate: Number.isInteger },
     // Monetary balances are stored in paise. Controllers expose INR decimals to the existing client API.
     inrBalancePaise: { type: Number, default: 0, min: 0, validate: Number.isInteger },
     pendingInrBalancePaise: { type: Number, default: 0, min: 0, validate: Number.isInteger },
+    operationLock: {
+      operationId: { type: ObjectId },
+      token: { type: String, select: false },
+      expiresAt: Date
+    },
+    lastAppliedOperationId: { type: ObjectId, select: false },
     legacyPostgresId: { type: String, unique: true, sparse: true, select: false }
   },
   { timestamps: true }
@@ -147,14 +166,18 @@ walletSchema.pre('validate', function requireWalletOwner() {
 // ─── Transaction ─────────────────────────────────────────────────────────────
 const transactionSchema = new mongoose.Schema(
   {
-    userId: { type: ObjectId, ref: 'User', index: true },
-    companyId: { type: ObjectId, ref: 'Company', index: true },
+    userId: { type: ObjectId, ref: UserModel, index: true },
+    companyId: { type: ObjectId, ref: CompanyModel, index: true },
     type: { type: String, required: true },
     coinAmount: { type: Number, default: 0, min: 0, validate: Number.isInteger },
     inrAmountPaise: { type: Number, default: 0, min: 0, validate: Number.isInteger },
     provider: { type: String, default: 'paypal' },
     providerReference: { type: String, unique: true, sparse: true },
     idempotencyKey: { type: String, unique: true, sparse: true, select: false },
+    walletAppliedAt: Date,
+    walletOperationId: { type: ObjectId },
+    walletReconciliationBlocked: { type: Boolean, default: false },
+    failureCode: { type: String, maxlength: 80 },
     status: { type: String, enum: ['pending', 'processing', 'completed', 'failed', 'cancelled'], default: 'pending' },
     legacyPostgresId: { type: String, unique: true, sparse: true, select: false }
   },
@@ -163,12 +186,24 @@ const transactionSchema = new mongoose.Schema(
 transactionSchema.index({ userId: 1, createdAt: -1 });
 transactionSchema.index({ status: 1, createdAt: -1 });
 
+const walletOperationSchema = new mongoose.Schema({
+  transactionId: { type: ObjectId, required: true, unique: true },
+  idempotencyKey: { type: String, required: true, unique: true, select: false },
+  walletId: { type: ObjectId, required: true, index: true },
+  ownerId: { type: ObjectId, required: true },
+  coinDelta: { type: Number, required: true, validate: Number.isSafeInteger },
+  pendingInrBalancePaiseDelta: { type: Number, required: true, validate: Number.isSafeInteger },
+  status: { type: String, enum: ['pending', 'applied', 'failed'], default: 'pending', index: true },
+  appliedAt: Date,
+  failureCode: String
+}, { timestamps: true });
+
 // ─── Notification ─────────────────────────────────────────────────────────────
 const notificationSchema = new mongoose.Schema(
   {
     type: { type: String, enum: ['broadcast', 'individual'], default: 'individual', index: true },
-    userId: { type: ObjectId, ref: 'User' },
-    companyId: { type: ObjectId, ref: 'Company' },
+    userId: { type: ObjectId, ref: UserModel },
+    companyId: { type: ObjectId, ref: CompanyModel },
     recipientId: { type: ObjectId },
     recipientRole: { type: String, enum: ['user', 'company'] },
     audienceRoles: [{ type: String, enum: ['user', 'company'] }],
@@ -301,18 +336,37 @@ const emailVerificationChallengeSchema = new mongoose.Schema(
 );
 emailVerificationChallengeSchema.index({ purgeAt: 1 }, { expireAfterSeconds: 0 });
 
-export const User = mongoose.model('User', userSchema);
-export const Company = mongoose.model('Company', companySchema);
-export const Project = mongoose.model('Project', projectSchema);
-export const Submission = mongoose.model('Submission', submissionSchema);
-export const Ranking = mongoose.model('Ranking', rankingSchema);
-export const Wallet = mongoose.model('Wallet', walletSchema);
-export const Transaction = mongoose.model('Transaction', transactionSchema);
-export const Notification = mongoose.model('Notification', notificationSchema);
-export const NotificationReceipt = mongoose.model('NotificationReceipt', notificationReceiptSchema);
-export const AdminSession = mongoose.model('AdminSession', adminSessionSchema);
-export const AdminDevice = mongoose.model('AdminDevice', adminDeviceSchema);
-export const AdminSecurityEvent = mongoose.model('AdminSecurityEvent', adminSecurityEventSchema);
-export const AuditLog = mongoose.model('AuditLog', auditLogSchema);
-export const PasswordReset = mongoose.model('PasswordReset', passwordResetSchema);
-export const EmailVerificationChallenge = mongoose.model('EmailVerificationChallenge', emailVerificationChallengeSchema);
+const googlePendingRegistrationSchema = new mongoose.Schema({
+  pendingIdHash: { type: String, required: true, unique: true, select: false },
+  name: { type: String, required: true, maxlength: 160, select: false },
+  email: { type: String, required: true, lowercase: true, trim: true, maxlength: 255, select: false },
+  googleSubject: { type: String, required: true, select: false },
+  expiresAt: { type: Date, required: true }
+}, { timestamps: true });
+googlePendingRegistrationSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+export const User = UserModel;
+export const Company = CompanyModel;
+export const Project = register(coreConnection, 'Project', projectSchema);
+export const Submission = register(coreConnection, 'Submission', submissionSchema);
+export const Ranking = register(coreConnection, 'Ranking', rankingSchema);
+export const Wallet = register(coreConnection, 'Wallet', walletSchema);
+export const WalletOperation = register(coreConnection, 'WalletOperation', walletOperationSchema);
+export const Notification = register(coreConnection, 'Notification', notificationSchema);
+export const NotificationReceipt = register(coreConnection, 'NotificationReceipt', notificationReceiptSchema);
+
+export const Transaction = register(vaultConnection, 'Transaction', transactionSchema);
+export const PasswordReset = register(vaultConnection, 'PasswordReset', passwordResetSchema);
+export const EmailVerificationChallenge = register(vaultConnection, 'EmailVerificationChallenge', emailVerificationChallengeSchema);
+export const GooglePendingRegistration = register(vaultConnection, 'GooglePendingRegistration', googlePendingRegistrationSchema);
+export const AdminSession = register(vaultConnection, 'AdminSession', adminSessionSchema);
+export const AdminDevice = register(vaultConnection, 'AdminDevice', adminDeviceSchema);
+export const AdminSecurityEvent = register(vaultConnection, 'AdminSecurityEvent', adminSecurityEventSchema);
+export const Credential = register(vaultConnection, 'Credential', credentialSchema);
+export const AuditLog = register(controlConnection, 'AuditLog', auditLogSchema);
+
+export const modelRegistry = Object.freeze({
+  core: { User, Project, Submission, Ranking, Wallet, WalletOperation, Notification, NotificationReceipt },
+  control: { Company, AuditLog },
+  vault: { Credential, Transaction, PasswordReset, EmailVerificationChallenge, GooglePendingRegistration, AdminSession, AdminDevice, AdminSecurityEvent }
+});

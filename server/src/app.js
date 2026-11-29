@@ -4,10 +4,13 @@ import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
-import { closeDB, connectDB, isDatabaseReady } from './config/db.js';
+import { getAdminAuthConfigurationStatus } from './config/admin-auth.js';
+import { closeDB, connectDB, databaseReadiness, getSafeMongoConnectionDiagnostics, isDatabaseReady } from './config/db.js';
 import { errorHandler, notFound } from './middleware/error.middleware.js';
 import routes from './routes/index.js';
 import { startRankingCron } from './services/ranking.service.js';
+import { startWalletOperationReconciliation } from './services/wallet-operation.service.js';
+import { validateJwtConfiguration } from './services/token.service.js';
 
 export const app = express();
 const port = process.env.PORT || 5000;
@@ -22,11 +25,22 @@ app.use(rateLimit({ windowMs: 15 * 60 * 1000, max: 250, standardHeaders: true, l
 
 app.get('/api/health', (_req, res) => {
   const databaseReady = isDatabaseReady();
+  const databases = Object.fromEntries(
+    Object.entries(databaseReadiness()).map(([name, ready]) => [name, ready ? 'ready' : 'unavailable'])
+  );
   res.status(databaseReady ? 200 : 503).json({
     status: databaseReady ? 'ok' : 'unavailable',
     service: 'VERTEX API',
-    database: databaseReady ? 'ready' : 'unavailable'
+    database: databaseReady ? 'ready' : 'unavailable',
+    databases
   });
+});
+
+app.use('/api', (_req, res, next) => {
+  if (process.env.NODE_ENV !== 'test' && !isDatabaseReady()) {
+    return res.status(503).json({ message: 'API database is temporarily unavailable' });
+  }
+  return next();
 });
 
 app.use('/api', routes);
@@ -34,19 +48,48 @@ app.use(notFound);
 app.use(errorHandler);
 
 async function start() {
+  validateJwtConfiguration();
   console.info(`VERTEX email verification: ${isEmailVerificationEnabled() ? 'enabled' : 'disabled'} (source: ${EMAIL_VERIFICATION_SETTING_SOURCE})`);
-  await connectDB();
-  startRankingCron();
-
+  console.info('VERTEX Admin authentication configuration', getAdminAuthConfigurationStatus());
   const server = app.listen(port, () => {
     console.log(`VERTEX API running on port ${port}`);
   });
 
   let closing = false;
+  let retryTimer;
+  let rankingTask;
+  let walletReconciliationTask;
+
+  const scheduleDatabaseRetry = () => {
+    if (closing || retryTimer) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      connectDatabase();
+    }, Number(process.env.MONGODB_RETRY_INTERVAL_MS || 5000));
+    retryTimer.unref?.();
+  };
+
+  const connectDatabase = async () => {
+    if (closing) return;
+    try {
+      await connectDB();
+      rankingTask ||= startRankingCron();
+      walletReconciliationTask ||= startWalletOperationReconciliation();
+    } catch (error) {
+      console.error('MongoDB startup attempt failed; API remains in degraded mode', getSafeMongoConnectionDiagnostics(error));
+      scheduleDatabaseRetry();
+    }
+  };
+
+  connectDatabase();
+
   const shutdown = async (signal) => {
     if (closing) return;
     closing = true;
     console.log(`${signal} received; shutting down VERTEX API`);
+    clearTimeout(retryTimer);
+    rankingTask?.stop();
+    walletReconciliationTask?.stop();
     server.close(async () => {
       await closeDB();
       process.exit(0);
@@ -59,7 +102,13 @@ async function start() {
 
 if (process.env.NODE_ENV !== 'test') {
   start().catch((error) => {
-    console.error('Failed to start VERTEX API', error.message);
+    const errorName = typeof error?.name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,80}$/.test(error.name)
+      ? error.name
+      : 'StartupError';
+    console.error('Failed to start VERTEX API', {
+      errorName,
+      category: 'startup-configuration'
+    });
     process.exit(1);
   });
 }

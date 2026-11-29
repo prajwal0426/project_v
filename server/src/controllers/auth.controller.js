@@ -1,7 +1,8 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
-import { Company, User, Wallet } from '../models/index.js';
+import { Company, Credential, GooglePendingRegistration, User, Wallet } from '../models/index.js';
+import { getAdminAuthConfig } from '../config/admin-auth.js';
 import { isEmailVerificationEnabled } from '../config/email-verification.js';
 import { registerOrAuthorizeAdminDevice, revokeAdminDevice } from '../services/admin-device.service.js';
 import { createAdminSession, revokeAdminSession } from '../services/admin-session.service.js';
@@ -12,6 +13,19 @@ import { clearRegistrationSessionCookie, readRegistrationSession, setRegistratio
 import { signToken } from '../services/token.service.js';
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+const GOOGLE_PENDING_REGISTRATION_TTL_MS = 60 * 60 * 1000;
+
+function hashGooglePendingId(pendingRegistrationId) {
+  return crypto.createHash('sha256').update(pendingRegistrationId).digest('hex');
+}
+
+async function findGooglePendingRegistration(pendingRegistrationId) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(String(pendingRegistrationId || ''))) return null;
+  return GooglePendingRegistration.findOne({
+    pendingIdHash: hashGooglePendingId(pendingRegistrationId),
+    expiresAt: { $gt: new Date() }
+  }).select('+name +email +googleSubject').lean();
+}
 
 function assertAdult(dateOfBirth) {
   const ageMs = Date.now() - new Date(dateOfBirth).getTime();
@@ -49,12 +63,9 @@ async function createAccount({ Model, role, body, file, registrationSession }) {
   }
   const idFilePath = await storeVerifiedRegistrationFile(file);
 
-  const passwordHash = await bcrypt.hash(body.password, 12);
-
   const fields = {
     name: body.name,
     email: body.email.toLowerCase(),
-    passwordHash,
     privacyPolicyAccepted: legalConsent.privacyPolicyAccepted,
     termsAccepted: legalConsent.termsAccepted,
     ageConfirmed: legalConsent.ageConfirmed,
@@ -71,24 +82,41 @@ async function createAccount({ Model, role, body, file, registrationSession }) {
   }
 
   let account;
+  let credential;
   try {
     account = await Model.create(fields);
+    credential = await Credential.create({
+      accountType: role,
+      accountId: account._id,
+      normalizedEmail: account.email,
+      passwordHash: await bcrypt.hash(body.password, 12)
+    });
+    const owner = role === 'company' ? { companyId: account._id } : { userId: account._id };
+    await Wallet.updateOne(owner, { $setOnInsert: owner }, { upsert: true, setDefaultsOnInsert: true });
   } catch (error) {
+    if (account) {
+      const owner = role === 'company' ? { companyId: account._id } : { userId: account._id };
+      await Wallet.deleteOne(owner).catch(() => {});
+    }
+    if (credential) await Credential.deleteOne({ _id: credential._id }).catch(() => {});
+    if (account) await Model.deleteOne({ _id: account._id }).catch(() => {});
     await removeRegistrationFile(idFilePath);
     throw error;
   }
-  const owner = role === 'company' ? { companyId: account._id } : { userId: account._id };
-  await Wallet.updateOne(owner, { $setOnInsert: owner }, { upsert: true, setDefaultsOnInsert: true });
   return {
     account: { id: account._id, name: account.name, email: account.email },
-    token: signToken({ id: account._id, role, email: account.email })
+    token: signToken({ id: account._id, role })
   };
 }
 
 async function loginAccount({ Model, role, email, password }) {
-  const account = await Model.findOne({ email: email?.toLowerCase() }).select('+passwordHash');
+  const credential = await Credential.findOne({
+    normalizedEmail: String(email || '').trim().toLowerCase(),
+    accountType: role
+  }).select('+passwordHash');
+  const account = credential ? await Model.findById(credential.accountId) : null;
 
-  if (!account || !(await bcrypt.compare(password, account.passwordHash))) {
+  if (!account || !credential?.passwordHash || !(await bcrypt.compare(password, credential.passwordHash))) {
     const error = new Error('Invalid email or password');
     error.status = 401;
     throw error;
@@ -105,7 +133,7 @@ async function loginAccount({ Model, role, email, password }) {
       accountStatus: account.accountStatus || 'ACTIVE', consentRequired,
       legalRequirements: consentRequired ? legalRequirements(account) : undefined
     },
-    token: signToken({ id: account._id, role, email: account.email, tokenVersion: account.tokenVersion || 0 })
+    token: signToken({ id: account._id, role, tokenVersion: account.tokenVersion || 0 })
   };
 }
 
@@ -124,17 +152,19 @@ export async function getAuthSession(req, res, next) {
       return res.json({ account: {
         id: req.user.id,
         name: 'VERTEX Admin',
-        username: req.user.username,
+        username: getAdminAuthConfig()?.username,
         role: 'admin',
         deviceId: req.user.deviceId
       } });
     }
 
     if (req.user.role === 'google-pending') {
+      const pendingRegistration = await findGooglePendingRegistration(req.user.pendingRegistrationId);
+      if (!pendingRegistration) return res.status(401).json({ message: 'Google consent session is invalid or expired' });
       const emailVerificationRequired = isEmailVerificationEnabled();
       return res.json({
         account: {
-          id: null, name: req.user.name, email: req.user.email, role: 'user',
+          id: null, name: pendingRegistration.name, email: pendingRegistration.email, role: 'user',
           consentRequired: true,
           emailVerificationRequired,
           emailVerificationExpiresAt: req.user.emailVerificationExpiresAt,
@@ -149,7 +179,7 @@ export async function getAuthSession(req, res, next) {
     }
 
     const Model = req.user.role === 'company' ? Company : User;
-    const account = await Model.findById(req.user.id).select('+googleSubject');
+    const account = await Model.findById(req.user.id);
     if (!account) return res.status(401).json({ message: 'Account no longer exists' });
     if (Number(account.tokenVersion || 0) !== Number(req.user.tokenVersion || 0)) {
       return res.status(401).json({ message: 'Session expired. Please sign in again.' });
@@ -218,14 +248,14 @@ export async function loginCompany(req, res, next) {
 
 export async function loginAdmin(req, res, next) {
   try {
-    const configuredUsername = process.env.ADMIN_USERNAME;
-    const configuredPassword = process.env.ADMIN_PASSWORD;
+    const adminAuth = getAdminAuthConfig();
     const { username = '', password = '' } = req.body;
 
-    if (!configuredUsername || !configuredPassword) {
-      return res.status(500).json({ message: 'Admin login is not configured' });
+    if (!adminAuth) {
+      return res.status(503).json({ message: 'Admin login is not configured' });
     }
 
+    const { username: configuredUsername, password: configuredPassword } = adminAuth;
     const usernameMatches = timingSafeEqualText(String(username).trim(), configuredUsername);
     const passwordMatches = timingSafeEqualText(password, configuredPassword);
 
@@ -235,7 +265,6 @@ export async function loginAdmin(req, res, next) {
 
     const registration = await registerOrAuthorizeAdminDevice({
       deviceToken: readAdminDeviceCookie(req.headers.cookie),
-      username: configuredUsername,
       userAgent: req.get('user-agent')
     });
 
@@ -339,18 +368,34 @@ export async function googleLogin(req, res, next) {
       return res.status(400).json({ message: 'Google identity response is incomplete' });
     }
 
-    let user = await User.findOne({ $or: [{ googleSubject }, { email: email.toLowerCase() }] }).select('+googleSubject');
+    const accountCredential = await Credential.findOne({
+      $or: [{ googleSubject }, { normalizedEmail: email.toLowerCase() }],
+      accountType: 'user'
+    }).select('+googleSubject');
+    let user = accountCredential ? await User.findById(accountCredential.accountId) : null;
 
     if (!user) {
-      const verification = await issueRegistrationOtp({ email });
-      if (verification.verificationRequired) {
-        setRegistrationSessionCookie(res, verification.sessionToken);
-      }
-      const token = signToken({
-        role: 'google-pending',
+      const pendingRegistrationId = crypto.randomBytes(32).toString('base64url');
+      const pendingExpiresAt = new Date(Date.now() + GOOGLE_PENDING_REGISTRATION_TTL_MS);
+      await GooglePendingRegistration.create({
+        pendingIdHash: hashGooglePendingId(pendingRegistrationId),
         googleSubject,
         email: email.toLowerCase(),
         name,
+        expiresAt: pendingExpiresAt
+      });
+
+      let verification;
+      try {
+        verification = await issueRegistrationOtp({ email });
+      } catch (error) {
+        await GooglePendingRegistration.deleteOne({ pendingIdHash: hashGooglePendingId(pendingRegistrationId) }).catch(() => {});
+        throw error;
+      }
+      if (verification.verificationRequired) setRegistrationSessionCookie(res, verification.sessionToken);
+      const token = signToken({
+        role: 'google-pending',
+        pendingRegistrationId,
         emailVerificationRequired: verification.verificationRequired,
         emailVerificationExpiresAt: verification.expiresAt,
         emailVerificationResendAvailableAt: verification.resendAvailableAt
@@ -368,7 +413,7 @@ export async function googleLogin(req, res, next) {
           legalRequirements: { ...legalRequirements(null), ageConfirmationRequired: true }
         }
       });
-    } else if (!user.googleSubject || user.googleSubject !== googleSubject) {
+    } else if (accountCredential?.googleSubject !== googleSubject) {
       return res.status(401).json({ message: 'Google account does not match this VERTEX account' });
     }
 
@@ -376,7 +421,7 @@ export async function googleLogin(req, res, next) {
     await User.findByIdAndUpdate(user._id, { lastLoginAt: new Date() });
 
     const consentRequired = !hasLatestLegalConsent(user);
-    const token = signToken({ id: user._id, role: 'user', email: user.email, tokenVersion: user.tokenVersion || 0 });
+    const token = signToken({ id: user._id, role: 'user', tokenVersion: user.tokenVersion || 0 });
     res.json({ token, account: {
       id: user._id, name: user.name, email: user.email, consentRequired,
       legalRequirements: consentRequired ? legalRequirements(user) : undefined
@@ -393,20 +438,20 @@ export async function acceptLatestLegal(req, res, next) {
     });
 
     if (req.user?.role === 'google-pending') {
-      if (!req.user.googleSubject || !req.user.email || !req.user.name) {
+      const pendingRegistration = await findGooglePendingRegistration(req.user.pendingRegistrationId);
+      if (!pendingRegistration) {
         return res.status(401).json({ message: 'Google consent session is invalid or expired' });
       }
       if (isEmailVerificationEnabled()) {
         await consumeRegistrationOtp({
-          email: req.user.email,
+          email: pendingRegistration.email,
           otp: req.body.otp,
           sessionToken: readRegistrationSession(req.headers.cookie)
         });
       }
       const user = await User.create({
-        name: req.user.name,
-        email: req.user.email,
-        googleSubject: req.user.googleSubject,
+        name: pendingRegistration.name,
+        email: pendingRegistration.email,
         privacyPolicyAccepted: true,
         termsAccepted: true,
         ageConfirmed: consent.ageConfirmed,
@@ -414,11 +459,25 @@ export async function acceptLatestLegal(req, res, next) {
         privacyPolicyVersion: LEGAL_VERSIONS.privacyPolicy,
         termsVersion: LEGAL_VERSIONS.terms
       });
-      await Wallet.updateOne({ userId: user._id }, { $setOnInsert: { userId: user._id } }, { upsert: true, setDefaultsOnInsert: true });
+      try {
+        await Credential.create({
+          accountType: 'user',
+          accountId: user._id,
+          normalizedEmail: user.email,
+          googleSubject: pendingRegistration.googleSubject
+        });
+        await Wallet.updateOne({ userId: user._id }, { $setOnInsert: { userId: user._id } }, { upsert: true, setDefaultsOnInsert: true });
+      } catch (error) {
+        await Wallet.deleteOne({ userId: user._id }).catch(() => {});
+        await Credential.deleteOne({ accountType: 'user', accountId: user._id }).catch(() => {});
+        await User.deleteOne({ _id: user._id }).catch(() => {});
+        throw error;
+      }
+      await GooglePendingRegistration.deleteOne({ _id: pendingRegistration._id });
       clearRegistrationSessionCookie(res);
       return res.status(201).json({
         account: { id: user._id, name: user.name, email: user.email, role: 'user', consentRequired: false },
-        token: signToken({ id: user._id, role: 'user', email: user.email, tokenVersion: user.tokenVersion || 0 })
+        token: signToken({ id: user._id, role: 'user', tokenVersion: user.tokenVersion || 0 })
       });
     }
 
@@ -447,7 +506,7 @@ export async function acceptLatestLegal(req, res, next) {
 
     return res.json({
       account: { id: existing._id, name: existing.name, email: existing.email, role: req.user.role, consentRequired: false },
-      token: signToken({ id: existing._id, role: req.user.role, email: existing.email, tokenVersion: existing.tokenVersion || 0 })
+      token: signToken({ id: existing._id, role: req.user.role, tokenVersion: existing.tokenVersion || 0 })
     });
   } catch (error) {
     return next(error);

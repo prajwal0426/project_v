@@ -53,9 +53,11 @@ export async function reviewSubmission(req, res, next) {
       return res.status(404).json({ message: 'Submission not found' });
     }
 
-    const submission = await Submission.findById(req.params.submissionId).populate('projectId', 'companyId').lean();
+    const submission = await Submission.findById(req.params.submissionId).lean();
     if (!submission) return res.status(404).json({ message: 'Submission not found' });
-    if (req.user.role === 'company' && submission.projectId?.companyId?.toString() !== req.user.id) {
+    const project = await Project.findById(submission.projectId).select('companyId').lean();
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+    if (req.user.role === 'company' && String(project.companyId) !== String(req.user.id)) {
       return res.status(403).json({ message: 'You can review submissions only for your own projects' });
     }
 

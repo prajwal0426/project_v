@@ -1,48 +1,17 @@
 # VERTEX
 
-VERTEX is a futuristic learning and earning platform built with React, Express, and PostgreSQL.
+VERTEX is a React/Vite application backed by a Node.js/Express API and MongoDB/Mongoose. The frontend is maintained separately; backend architecture and operational notes are in [`server/README.md`](server/README.md).
 
-## Stack
+## Local Development
 
-- Frontend: React, JSX, CSS, Vite
-- Backend: Node.js, Express.js
-- Database: PostgreSQL
-- Auth: JWT, bcrypt password hashing, role-based access control
-- Payments: PayPal service adapter scaffold
+Install the root, client, and server dependencies using the repository's existing setup scripts. Configure backend-only values in `server/.env` using `server/.env.example` as the placeholder template.
 
-## Run Locally
-
-```bash
-npm run install:all
-cp server/.env.example server/.env
-npm run dev
+```powershell
+npm run dev --prefix server
 ```
 
-Frontend: `http://localhost:5173`
-
-Backend: `http://localhost:5000/api/health`
-
-# in termenal 
-
-for frontend : 'cd client'
-                 'npm run dev'
-
-for backend  : ' npm run dev --prefix server '
-
-# for postgresesql 
-  & "C:\Program Files\PostgreSQL\13\bin\psql.exe" -h localhost -p 5433 -U postgresDocuments\OneDrive\Desktop\project_v>
-
-  not :- psql 13 is based  in your system 
-
+Start the frontend separately from `client/` using its existing Vite script. The API health endpoint is `http://localhost:5000/api/health`.
 
 ## Database
 
-Create a PostgreSQL database, set `DATABASE_URL` in `server/.env`, then run the SQL in:
-
-```bash
-server/config/schema.sql
-```
-
-## Notes
-
-The app includes production-ready structure, sample data-driven UI, security middleware, protected routes, monthly ranking cron, wallet conversion logic, ID upload handling, and PayPal integration placeholders. Replace placeholder PayPal calls and Apple OAuth client values with real production credentials before launch.
+MongoDB Atlas is the only database used by the application runtime. The backend uses one MongoDB client with Core, Control, and Vault database handles. An isolated legacy PostgreSQL importer remains available only for manually approved recovery of old source data; it is not imported by the API and no PostgreSQL server is required to run VERTEX.

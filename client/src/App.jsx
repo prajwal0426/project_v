@@ -26,6 +26,7 @@ import AdminNotificationsPage from './pages/AdminNotificationsPage.jsx';
 import LegalConsentPage from './pages/LegalConsentPage.jsx';
 import ProfilePage from './pages/ProfilePage.jsx';
 import LoadingState from './components/LoadingState.jsx';
+import PageTransition from './components/PageTransition.jsx';
 import './styles/app.css';
 import './styles/workspace-liquid.css';
 
@@ -112,6 +113,9 @@ function AppRoutes() {
     const currentPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     if (currentPath !== resolvedPath) {
       window.history[replace ? 'replaceState' : 'pushState']({ page: nextPage }, '', resolvedPath);
+      if (!replace) {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
     }
     setPage(nextPage);
   }, [user?.role]);
@@ -156,55 +160,105 @@ function AppRoutes() {
   const ActivePage = useMemo(() => protectedPages[page] ?? UserDashboard, [page]);
   const isPublicAuthPage = page === 'home' || page === 'login' || page === 'register';
 
-  if (!authReady) return <main className={bright ? 'app bright' : 'app'}><LoadingState label="Restoring your session..." /></main>;
-  if (user?.consentRequired) {
-    return <LegalConsentPage onAccepted={() => navigate(pageForRole(user.role), { replace: true })} />;
-  }
+  let outerRouteKey = page;
+  let mainContent = null;
 
-  if (page === 'not-found') return <main className={bright ? 'app bright' : 'app'}><NotFoundPage setPage={navigate} /></main>;
-  if (page === 'about') return <main className={bright ? 'app bright' : 'app'}><AboutPage setPage={navigate} /></main>;
-  if (page === 'contact') return <main className={bright ? 'app bright' : 'app'}><ContactPage setPage={navigate} /></main>;
-  if (page === 'features') return <main className={bright ? 'app bright' : 'app'}><FeaturesPage setPage={navigate} /></main>;
-  if (page === 'ecosystem') return <main className={bright ? 'app bright' : 'app'}><EcosystemPage setPage={navigate} /></main>;
-
-  if (isPublicAuthPage) {
-    return <main className={bright ? 'app bright' : 'app'}><LoginPage bright={bright} setBright={setBright}
-      authMode={page === 'home' ? null : page} onAuthenticated={(nextPage) => navigate(nextPage, { replace: true })}
-      onAuthNavigate={navigate}
-      onCloseAuth={() => navigate('home', { replace: true })} /></main>;
-  }
-
-  if (!user && page === 'admin-login') {
-    return <main className={bright ? 'app bright' : 'app'}><AdminLoginPage bright={bright} setBright={setBright}
-      onAuthenticated={(nextPage) => navigate(nextPage, { replace: true })} onBack={() => navigate('home')} onNavigate={navigate} /></main>;
-  }
-
-  if (!user) {
-    const requiresAdminLogin = isAdminUiPath(window.location.pathname) || page === 'admin' || page.startsWith('admin-');
-    return (
-      <main className={bright ? 'app bright' : 'app'}>
-        {requiresAdminLogin ? (
-          <AdminLoginPage bright={bright} setBright={setBright} onAuthenticated={(nextPage) => navigate(nextPage, { replace: true })} onBack={() => navigate('home')} onNavigate={navigate} />
-        ) : (
-          <LoginPage bright={bright} setBright={setBright} authMode="login" onAuthenticated={(nextPage) => navigate(nextPage, { replace: true })}
-            onAuthNavigate={navigate} onCloseAuth={() => navigate('home', { replace: true })} />
-        )}
-      </main>
+  if (!authReady) {
+    outerRouteKey = 'boot';
+    mainContent = <LoadingState variant="shell" immediate label="Restoring your session..." />;
+  } else if (user?.consentRequired) {
+    outerRouteKey = 'legal-consent';
+    mainContent = <LegalConsentPage onAccepted={() => navigate(pageForRole(user.role), { replace: true })} />;
+  } else if (page === 'not-found') {
+    outerRouteKey = 'not-found';
+    mainContent = <NotFoundPage setPage={navigate} />;
+  } else if (page === 'about') {
+    outerRouteKey = 'about';
+    mainContent = <AboutPage setPage={navigate} />;
+  } else if (page === 'contact') {
+    outerRouteKey = 'contact';
+    mainContent = <ContactPage setPage={navigate} />;
+  } else if (page === 'features') {
+    outerRouteKey = 'features';
+    mainContent = <FeaturesPage setPage={navigate} />;
+  } else if (page === 'ecosystem') {
+    outerRouteKey = 'ecosystem';
+    mainContent = <EcosystemPage setPage={navigate} />;
+  } else if (isPublicAuthPage) {
+    outerRouteKey = page === 'home' ? 'home' : 'auth';
+    mainContent = (
+      <LoginPage
+        bright={bright}
+        setBright={setBright}
+        authMode={page === 'home' ? null : page}
+        onAuthenticated={(nextPage) => navigate(nextPage, { replace: true })}
+        onAuthNavigate={navigate}
+        onCloseAuth={() => navigate('home', { replace: true })}
+      />
     );
+  } else if (!user && page === 'admin-login') {
+    outerRouteKey = 'admin-login';
+    mainContent = (
+      <AdminLoginPage
+        bright={bright}
+        setBright={setBright}
+        onAuthenticated={(nextPage) => navigate(nextPage, { replace: true })}
+        onBack={() => navigate('home')}
+        onNavigate={navigate}
+      />
+    );
+  } else if (!user) {
+    const requiresAdminLogin = isAdminUiPath(window.location.pathname) || page === 'admin' || page.startsWith('admin-');
+    outerRouteKey = requiresAdminLogin ? 'admin-login' : 'auth';
+    mainContent = requiresAdminLogin ? (
+      <AdminLoginPage
+        bright={bright}
+        setBright={setBright}
+        onAuthenticated={(nextPage) => navigate(nextPage, { replace: true })}
+        onBack={() => navigate('home')}
+        onNavigate={navigate}
+      />
+    ) : (
+      <LoginPage
+        bright={bright}
+        setBright={setBright}
+        authMode="login"
+        onAuthenticated={(nextPage) => navigate(nextPage, { replace: true })}
+        onAuthNavigate={navigate}
+        onCloseAuth={() => navigate('home', { replace: true })}
+      />
+    );
+  } else {
+    outerRouteKey = 'workspace';
+    const allowedRoles = pageRoles[page] ?? [];
+    if (!allowedRoles.includes(user.role)) {
+      const fallbackPage = pageForRole(user.role);
+      const FallbackPage = protectedPages[fallbackPage];
+      mainContent = (
+        <ResponsiveWorkspace page={fallbackPage} setPage={navigate} bright={bright} setBright={setBright} onLoggedOut={() => navigate('login', { replace: true })}>
+          <ProtectedRoute allowedRoles={[user.role]}><FallbackPage setPage={navigate} /></ProtectedRoute>
+        </ResponsiveWorkspace>
+      );
+    } else {
+      mainContent = (
+        <ResponsiveWorkspace page={page} setPage={navigate} bright={bright} setBright={setBright} onLoggedOut={() => navigate('login', { replace: true })}>
+          <ProtectedRoute allowedRoles={allowedRoles}><ActivePage setPage={navigate} /></ProtectedRoute>
+        </ResponsiveWorkspace>
+      );
+    }
   }
 
-  const allowedRoles = pageRoles[page] ?? [];
-  if (!allowedRoles.includes(user.role)) {
-    const fallbackPage = pageForRole(user.role);
-    const FallbackPage = protectedPages[fallbackPage];
-    return <main className={bright ? 'app bright' : 'app'}><ResponsiveWorkspace page={fallbackPage} setPage={navigate} bright={bright} setBright={setBright} onLoggedOut={() => navigate('login', { replace: true })}>
-      <ProtectedRoute allowedRoles={[user.role]}><FallbackPage setPage={navigate} /></ProtectedRoute>
-    </ResponsiveWorkspace></main>;
+  if (user?.consentRequired) {
+    return mainContent;
   }
 
-  return <main className={bright ? 'app bright' : 'app'}><ResponsiveWorkspace page={page} setPage={navigate} bright={bright} setBright={setBright} onLoggedOut={() => navigate('login', { replace: true })}>
-    <ProtectedRoute allowedRoles={allowedRoles}><ActivePage setPage={navigate} /></ProtectedRoute>
-  </ResponsiveWorkspace></main>;
+  return (
+    <main className={bright ? 'app bright' : 'app'}>
+      <PageTransition routeKey={outerRouteKey} variant="page">
+        {mainContent}
+      </PageTransition>
+    </main>
+  );
 }
 
 export default function App() {

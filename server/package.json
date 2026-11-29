@@ -8,10 +8,10 @@
     "start": "node src/app.js",
     "test": "node --test",
     "admin:devices:recover": "node scripts/recover-admin-devices.js",
-    "migrate:postgres": "node scripts/migrate-postgres-to-mongo.js"
+    "migration:mongodb": "node scripts/migrate-mongo-three-databases.js",
+    "legacy:postgres-import": "node scripts/migrate-postgres-to-mongo.js"
   },
   "dependencies": {
-    "@react-oauth/google": "^0.13.5",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
@@ -21,13 +21,14 @@
     "google-auth-library": "^10.9.0",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
+    "mongodb": "7.9",
     "mongoose": "^9.9.4",
     "multer": "^2.1.1",
     "node-cron": "^3.0.3",
-    "nodemailer": "^10.6.1",
-    "pg": "^8.21.0"
+    "nodemailer": "^10.6.1"
   },
   "devDependencies": {
-    "nodemon": "^3.1.7"
+    "nodemon": "^3.1.7",
+    "pg": "^8.21.0"
   }
 }

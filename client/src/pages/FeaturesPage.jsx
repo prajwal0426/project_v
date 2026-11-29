@@ -392,7 +392,7 @@ export default function FeaturesPage({ setPage }) {
                 <p>Deliverables: Source bundle, documentation notes, and milestone submission inside the VERTEX workspace.</p>
                 <div className="preview-skills-row">
                   <span className="vx-pill-tag">Node.js</span>
-                  <span className="vx-pill-tag">PostgreSQL</span>
+                  <span className="vx-pill-tag">MongoDB Atlas</span>
                   <span className="vx-pill-tag">REST API</span>
                 </div>
               </div>

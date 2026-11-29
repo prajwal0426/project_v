@@ -1,14 +1,40 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, BarChart3, Code2, Coins, Play, Sparkles, Users, X } from 'lucide-react';
 
 export default function HowItWorksModal({ isOpen, onClose, onExplore }) {
   const modalRef = useRef(null);
+  const closeTimerRef = useRef(0);
+  const closingRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const [closing, setClosing] = useState(false);
+
+  const triggerClose = useCallback(() => {
+    if (closingRef.current) return;
+    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      onCloseRef.current?.();
+      return;
+    }
+    closingRef.current = true;
+    setClosing(true);
+    window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = window.setTimeout(() => {
+      closingRef.current = false;
+      setClosing(false);
+      onCloseRef.current?.();
+    }, 145);
+  }, []);
+
+  useEffect(() => () => window.clearTimeout(closeTimerRef.current), []);
 
   useEffect(() => {
     function handleKeyDown(e) {
-      if (e.key === 'Escape') onClose?.();
+      if (e.key === 'Escape') triggerClose();
     }
     if (isOpen) {
+      closingRef.current = false;
+      setClosing(false);
       document.addEventListener('keydown', handleKeyDown);
       document.body.style.overflow = 'hidden';
     }
@@ -16,13 +42,13 @@ export default function HowItWorksModal({ isOpen, onClose, onExplore }) {
       document.removeEventListener('keydown', handleKeyDown);
       document.body.style.overflow = '';
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, triggerClose]);
 
   if (!isOpen) return null;
 
   return (
-    <div className="vertex-modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="how-it-works-title">
-      <div className="vertex-modal-card glass-modal" onClick={(e) => e.stopPropagation()} ref={modalRef}>
+    <div className={`vertex-modal-backdrop${closing ? ' is-closing' : ''}`} onClick={triggerClose} role="dialog" aria-modal="true" aria-labelledby="how-it-works-title">
+      <div className={`vertex-modal-card glass-modal${closing ? ' is-closing' : ''}`} onClick={(e) => e.stopPropagation()} ref={modalRef}>
         <div className="modal-glow-edge" aria-hidden="true" />
         
         <header className="modal-header">
@@ -30,7 +56,7 @@ export default function HowItWorksModal({ isOpen, onClose, onExplore }) {
             <Sparkles size={16} className="modal-sparkle-icon" />
             <span>Platform Overview</span>
           </div>
-          <button className="modal-close-btn" type="button" onClick={onClose} aria-label="Close modal">
+          <button className="modal-close-btn" type="button" onClick={triggerClose} aria-label="Close modal">
             <X size={18} />
           </button>
         </header>
@@ -83,7 +109,7 @@ export default function HowItWorksModal({ isOpen, onClose, onExplore }) {
         </div>
 
         <footer className="modal-footer">
-          <button className="modal-secondary-btn" type="button" onClick={onClose}>
+          <button className="modal-secondary-btn" type="button" onClick={triggerClose}>
             Close
           </button>
           <button

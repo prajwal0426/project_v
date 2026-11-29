@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Bell, BriefcaseBusiness, Building2, ChevronUp, ClipboardList, FileText, Home,
-  LayoutDashboard, LogOut, Moon, MoreHorizontal, ShieldCheck, Trophy, UserRound, Users, Wallet, X, Sun
+  LogOut, MoreHorizontal, ShieldCheck, Trophy, UserRound, Users, Wallet, X
 } from 'lucide-react';
+import { LiquidThemeIcon } from './components/GlassPrimitives.jsx';
 import LegalDocumentModal from './components/LegalDocumentModal.jsx';
 import Logo from './components/Logo.jsx';
 import { useAppData } from './context/AppDataContext.jsx';
@@ -123,8 +124,8 @@ export default function MobileWorkspaceFrame({ children, page, setPage, isMobile
         </button>
         <div className="mobile-header-page-title"><span>WORKSPACE</span><strong>{title}</strong></div>
         <div className="mobile-header-actions">
-          <button className="mobile-icon-button" type="button" onClick={() => setBright((value) => !value)} aria-label={bright ? 'Switch to dark theme' : 'Switch to bright theme'}>
-            {bright ? <Moon size={19} /> : <Sun size={19} />}
+          <button className="mobile-icon-button theme-btn" type="button" onClick={() => setBright((value) => !value)} aria-label={bright ? 'Switch to dark theme' : 'Switch to bright theme'}>
+            <LiquidThemeIcon isDark={!bright} size={19} />
           </button>
           <div className="mobile-profile-wrap" ref={profileWrapRef}>
             <button ref={profileButtonRef} className="mobile-avatar-button" type="button" aria-haspopup="menu" aria-expanded={profileOpen} aria-controls="mobile-profile-menu" onClick={() => setProfileOpen((value) => !value)}>
