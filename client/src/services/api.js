@@ -14,28 +14,52 @@ async function parseResponse(response) {
 }
 
 export async function apiRequest(path, options = {}) {
-  const token = options.token;
-  const body = options.body;
+  const { token, body, requestTimeoutMs, signal, ...requestOptions } = options;
   const headers = {
     ...(body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...options.headers
+    ...requestOptions.headers
   };
+  const controller = Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0
+    ? new AbortController()
+    : null;
+  let timedOut = false;
+  let timeoutId;
+  let abortHandler;
+
+  if (controller && signal) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else {
+      abortHandler = () => controller.abort(signal.reason);
+      signal.addEventListener('abort', abortHandler, { once: true });
+    }
+  }
+  if (controller) {
+    timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, requestTimeoutMs);
+  }
 
   try {
     return await parseResponse(
       await fetch(`${API_BASE_URL}${path}`, {
-        ...options,
-        credentials: options.credentials ?? 'include',
+        ...requestOptions,
+        credentials: requestOptions.credentials ?? 'include',
         headers,
+        signal: controller?.signal ?? signal,
         body: body instanceof FormData || typeof body === 'string' || body === undefined ? body : JSON.stringify(body)
       })
     );
   } catch (error) {
+    if (timedOut) throw new Error('The request timed out. Please try again.');
     if (error instanceof TypeError) {
       throw new Error('API server is not reachable. Start the backend and try again.');
     }
     throw error;
+  } finally {
+    if (timeoutId) window.clearTimeout(timeoutId);
+    if (signal && abortHandler) signal.removeEventListener('abort', abortHandler);
   }
 }
 
@@ -44,7 +68,7 @@ export const authApi = {
     return apiRequest('/auth/session', { token });
   },
   legalRequirements() {
-    return apiRequest('/auth/legal-requirements');
+    return apiRequest('/auth/legal-requirements', { requestTimeoutMs: 10_000 });
   },
   startRegistrationOtp(body) {
     return apiRequest('/auth/registration-otp', { method: 'POST', body });
@@ -68,7 +92,7 @@ export const authApi = {
     return apiRequest(`/auth/${role}/register`, { method: 'POST', body: formData });
   },
   loginWithGoogle(tokenResponse) {
-    return apiRequest('/auth/google', { method: 'POST', body: tokenResponse });
+    return apiRequest('/auth/google', { method: 'POST', body: tokenResponse, requestTimeoutMs: 30_000 });
   }
 };
 

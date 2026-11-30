@@ -12,6 +12,8 @@ import { startRankingCron } from './services/ranking.service.js';
 export const app = express();
 const port = process.env.PORT || 5000;
 
+// Render forwards one proxy hop; trust it so req.ip is safe and rate limits key correctly.
+app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(helmet());
 app.use(cors({ origin: process.env.CLIENT_URL || '*', credentials: Boolean(process.env.CLIENT_URL) }));

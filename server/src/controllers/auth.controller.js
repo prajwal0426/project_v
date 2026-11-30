@@ -12,6 +12,8 @@ import { clearRegistrationSessionCookie, readRegistrationSession, setRegistratio
 import { signToken } from '../services/token.service.js';
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+const GOOGLE_AUTH_REQUEST_TIMEOUT_MS = 12_000;
+googleClient.transporter.defaults.timeout = GOOGLE_AUTH_REQUEST_TIMEOUT_MS;
 
 function assertAdult(dateOfBirth) {
   const ageMs = Date.now() - new Date(dateOfBirth).getTime();
@@ -176,6 +178,11 @@ function timingSafeEqualText(left = '', right = '') {
   return crypto.timingSafeEqual(l, r);
 }
 
+function isGoogleRequestTimeout(error) {
+  return error?.name === 'TimeoutError' || error?.name === 'AbortError' ||
+    error?.code === 'ETIMEDOUT' || error?.code === 'ECONNABORTED';
+}
+
 export async function registerUser(req, res, next) {
   try {
     const result = await createAccount({
@@ -317,16 +324,33 @@ export async function googleLogin(req, res, next) {
     let email, name, googleSubject;
 
     if (credential) {
-      const ticket = await googleClient.verifyIdToken({ idToken: credential, audience: process.env.GOOGLE_CLIENT_ID });
+      let ticket;
+      try {
+        ticket = await googleClient.verifyIdToken({ idToken: credential, audience: process.env.GOOGLE_CLIENT_ID });
+      } catch (error) {
+        if (isGoogleRequestTimeout(error)) {
+          return res.status(504).json({ message: 'Google authentication timed out. Please try again.' });
+        }
+        throw error;
+      }
       const payload = ticket.getPayload();
       email = payload.email;
       name = payload.name;
       googleSubject = payload.sub;
       if (!payload.email_verified) return res.status(400).json({ message: 'Google account email must be verified' });
     } else {
-      const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-        headers: { Authorization: `Bearer ${access_token}` }
-      });
+      let response;
+      try {
+        response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: `Bearer ${access_token}` },
+          signal: AbortSignal.timeout(GOOGLE_AUTH_REQUEST_TIMEOUT_MS)
+        });
+      } catch (error) {
+        if (isGoogleRequestTimeout(error)) {
+          return res.status(504).json({ message: 'Google authentication timed out. Please try again.' });
+        }
+        throw error;
+      }
       if (!response.ok) return res.status(400).json({ message: 'Failed to verify Google access token' });
       const payload = await response.json();
       email = payload.email;
