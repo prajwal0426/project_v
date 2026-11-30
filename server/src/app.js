@@ -11,12 +11,33 @@ import { startRankingCron } from './services/ranking.service.js';
 
 export const app = express();
 const port = process.env.PORT || 5000;
+const configuredClientOrigins = (process.env.CLIENT_URL || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+const localDevelopmentOrigins = process.env.NODE_ENV === 'production'
+  ? []
+  : ['http://localhost:5173'];
+const allowedClientOrigins = new Set([...localDevelopmentOrigins, ...configuredClientOrigins]);
+const corsOptions = {
+  origin(origin, callback) {
+    callback(null, Boolean(origin && allowedClientOrigins.has(origin)));
+  },
+  credentials: true,
+  optionsSuccessStatus: 204
+};
 
 // Render forwards one proxy hop; trust it so req.ip is safe and rate limits key correctly.
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(helmet());
-app.use(cors({ origin: process.env.CLIENT_URL || '*', credentials: Boolean(process.env.CLIENT_URL) }));
+// Reject untrusted preflights and answer allowed ones before body parsing and rate limits.
+app.options('*', (req, res, next) => {
+  const origin = req.get('Origin');
+  if (!origin || !allowedClientOrigins.has(origin)) return res.sendStatus(403);
+  return cors(corsOptions)(req, res, next);
+});
+app.use(cors(corsOptions));
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.use('/uploads', express.static('uploads'));
