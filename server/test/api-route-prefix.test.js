@@ -37,7 +37,7 @@ test('auth and legal endpoints exist under /api and not at the unprefixed paths'
     ]) {
       const response = await fetch(`${baseUrl}${path}`, { method });
       assert.equal(response.status, 404, `${method} ${path} must not be mounted without /api`);
-      assert.match((await response.json()).message, new RegExp(`Route not found: ${path.replaceAll('/', '\\/')}`));
+      assert.equal((await response.json()).message, 'Route not found');
     }
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

@@ -15,6 +15,19 @@ import { signToken } from '../services/token.service.js';
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const GOOGLE_AUTH_REQUEST_TIMEOUT_MS = 12_000;
 googleClient.transporter.defaults.timeout = GOOGLE_AUTH_REQUEST_TIMEOUT_MS;
+const GOOGLE_PENDING_REGISTRATION_TTL_MS = 60 * 60 * 1000;
+
+function hashGooglePendingId(pendingRegistrationId) {
+  return crypto.createHash('sha256').update(pendingRegistrationId).digest('hex');
+}
+
+async function findGooglePendingRegistration(pendingRegistrationId) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(String(pendingRegistrationId || ''))) return null;
+  return GooglePendingRegistration.findOne({
+    pendingIdHash: hashGooglePendingId(pendingRegistrationId),
+    expiresAt: { $gt: new Date() }
+  }).select('+name +email +googleSubject').lean();
+}
 
 function assertAdult(dateOfBirth) {
   const ageMs = Date.now() - new Date(dateOfBirth).getTime();

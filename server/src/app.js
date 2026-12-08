@@ -6,7 +6,8 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { closeDB, connectDB, isDatabaseReady } from './config/db.js';
+import { getAdminAuthConfigurationStatus } from './config/admin-auth.js';
+import { closeDB, connectDB, databaseReadiness, getSafeMongoConnectionDiagnostics, isDatabaseReady } from './config/db.js';
 import { errorHandler, notFound } from './middleware/error.middleware.js';
 import routes from './routes/index.js';
 import { startRankingCron } from './services/ranking.service.js';
@@ -132,9 +133,17 @@ if (isMainModule) {
     const errorName = typeof error?.name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,80}$/.test(error.name)
       ? error.name
       : 'StartupError';
+    const undefinedReference = error instanceof ReferenceError
+      ? error.message.match(/^([A-Za-z_$][A-Za-z0-9_$]*) is not defined$/)?.[1]
+      : undefined;
+    const errorCode = typeof error?.code === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(error.code)
+      ? error.code
+      : undefined;
     console.error('Failed to start VERTEX API', {
       errorName,
-      category: 'startup-configuration'
+      category: 'startup-configuration',
+      ...(undefinedReference ? { undefinedReference } : {}),
+      ...(errorCode ? { errorCode } : {})
     });
     process.exit(1);
   });

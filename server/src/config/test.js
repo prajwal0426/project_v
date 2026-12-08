@@ -31,4 +31,4 @@ export async function testMongoConnection() {
 const isMainModule = process.argv[1]
   && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
-if (isMainModule) await testMongoConnection();
+if (isMainModule && !process.env.NODE_TEST_CONTEXT) await testMongoConnection();
