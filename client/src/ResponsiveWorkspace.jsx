@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import AppLayout from './layouts/AppLayout.jsx';
 import MobileDashboardPage from './MobileDashboardPage.jsx';
 import MobileWorkspaceFrame from './MobileWorkspaceFrame.jsx';
+import PageTransition from './components/PageTransition.jsx';
 
 const MOBILE_QUERY = '(max-width: 760px)';
 const mobileDashboardPages = new Set(['dashboard', 'company', 'admin']);
@@ -37,7 +38,9 @@ export default function ResponsiveWorkspace({ page, setPage, bright, setBright, 
           setBright={setBright}
           onLoggedOut={onLoggedOut}
         >
-          {pageContent}
+          <PageTransition routeKey={`${isMobile ? 'mobile' : 'desktop'}-${page}`} variant="workspace">
+            {pageContent}
+          </PageTransition>
         </MobileWorkspaceFrame>
       </AppLayout>
     </div>

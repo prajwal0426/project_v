@@ -38,6 +38,13 @@ export default function AppLayout({ children, page, setPage, bright, setBright, 
   const { user, logout } = useAuth();
   const { notificationUnreadCount, projectSearch, setProjectSearch, resetData } = useAppData();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem('vertex-sidebar-collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [profileOpen, setProfileOpen] = useState(false);
   const [legalDocument, setLegalDocument] = useState(null);
   const legalReturnFocusRef = useRef(null);
@@ -58,8 +65,25 @@ export default function AppLayout({ children, page, setPage, bright, setBright, 
     setPage(nextPage);
   }
 
+  function toggleSidebarCollapse() {
+    setSidebarCollapsed((current) => {
+      const next = !current;
+      try {
+        window.localStorage.setItem('vertex-sidebar-collapsed', String(next));
+      } catch {
+        // Ignore storage restrictions.
+      }
+      return next;
+    });
+  }
+
   return (
-    <div className="product-shell">
+    <div className={`product-shell${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}>
+      <div className="vertex-bg-mesh" aria-hidden="true">
+        <span className="vertex-blob vertex-blob-1" />
+        <span className="vertex-blob vertex-blob-2" />
+        <span className="vertex-blob vertex-blob-3" />
+      </div>
       <CinematicScene className="app-cinematic-scene" />
 
       {mobileNavOpen ? <button className="sidebar-backdrop" type="button" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} /> : null}
@@ -67,10 +91,12 @@ export default function AppLayout({ children, page, setPage, bright, setBright, 
         navItems={visibleNav.map((item) => item.id === 'notifications' ? { ...item, badge: unreadCount } : item)}
         page={page}
         role={role}
+        collapsed={sidebarCollapsed}
         mobileNavOpen={mobileNavOpen}
         onNavigate={navigate}
         onLogout={handleLogout}
         onClose={() => setMobileNavOpen(false)}
+        onToggleCollapse={toggleSidebarCollapse}
       />
 
       <div className="workspace-main">

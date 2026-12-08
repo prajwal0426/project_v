@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import { Company, User } from '../models/index.js';
 import { isAdminSessionActive } from '../services/admin-session.service.js';
 import { hasLatestLegalConsent } from '../services/legal.service.js';
+import { verifyToken } from '../services/token.service.js';
 
 const ADMIN_DEVICE_COOKIE = 'vertex_admin_device';
 
@@ -27,7 +28,7 @@ export async function authenticate(req, res, next) {
   }
 
   try {
-    const claims = jwt.verify(token, process.env.JWT_SECRET);
+    const claims = verifyToken(token);
     if (claims.role === 'admin' && !(await isAdminSessionActive({
       sessionId: claims.sid,
       deviceId: claims.deviceId,
@@ -39,6 +40,9 @@ export async function authenticate(req, res, next) {
     req.user = claims;
     return next();
   } catch (error) {
+    if (error instanceof jwt.TokenExpiredError) {
+      return res.status(401).json({ message: 'Session expired. Please sign in again.' });
+    }
     if (error instanceof jwt.JsonWebTokenError || error instanceof jwt.NotBeforeError) {
       return res.status(401).json({ message: 'Invalid or expired token' });
     }

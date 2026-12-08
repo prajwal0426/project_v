@@ -1,5 +1,5 @@
 /*
- * Offline, read-only PostgreSQL to MongoDB importer.
+ * Legacy PostgreSQL recovery importer. Not used by the active runtime.
  *
  * The script defaults to dry-run and will not write to MongoDB until both
  * MIGRATION_WRITE=true and the confirmation phrase below are supplied.
@@ -17,7 +17,8 @@ import {
   Submission,
   Transaction,
   User,
-  Wallet
+  Wallet,
+  Credential
 } from '../src/models/index.js';
 
 const { Client } = pg;
@@ -73,7 +74,6 @@ async function importUsers(row) {
   await upsert(User, row.id, {
     name: value(row, 'name', '').trim() || 'Legacy user',
     email: String(value(row, 'email', '')).toLowerCase(),
-    passwordHash: value(row, 'password_hash', undefined),
     dateOfBirth: date(row.date_of_birth),
     governmentIdFile: value(row, 'government_id_file', undefined),
     idVerificationStatus: value(row, 'id_verification_status', 'pending'),
@@ -100,13 +100,20 @@ async function importUsers(row) {
     createdAt: date(row.created_at),
     updatedAt: date(row.updated_at)
   });
+  const accountId = await reference(User, row.id);
+  if (shouldWrite && accountId && value(row, 'password_hash')) {
+    await Credential.updateOne(
+      { accountType: 'user', accountId },
+      { $set: { normalizedEmail: String(value(row, 'email', '')).trim().toLowerCase(), passwordHash: value(row, 'password_hash') } },
+      { upsert: true, runValidators: true, setDefaultsOnInsert: true }
+    );
+  }
 }
 
 async function importCompanies(row) {
   await upsert(Company, row.id, {
     name: value(row, 'name', '').trim() || 'Legacy company',
     email: String(value(row, 'email', '')).toLowerCase(),
-    passwordHash: value(row, 'password_hash', undefined),
     verificationFile: value(row, 'verification_file', undefined),
     profile: value(row, 'profile', undefined),
     status: value(row, 'status', 'pending'),
@@ -133,6 +140,14 @@ async function importCompanies(row) {
     createdAt: date(row.created_at),
     updatedAt: date(row.updated_at)
   });
+  const accountId = await reference(Company, row.id);
+  if (shouldWrite && accountId && value(row, 'password_hash')) {
+    await Credential.updateOne(
+      { accountType: 'company', accountId },
+      { $set: { normalizedEmail: String(value(row, 'email', '')).trim().toLowerCase(), passwordHash: value(row, 'password_hash') } },
+      { upsert: true, runValidators: true, setDefaultsOnInsert: true }
+    );
+  }
 }
 
 async function importProjects(row) {
@@ -282,7 +297,7 @@ async function main() {
   if (!process.env.POSTGRES_MIGRATION_URL) throw new Error('POSTGRES_MIGRATION_URL is required for the offline importer');
   if (!shouldWrite) console.log('Dry-run only. No MongoDB writes will be made.');
 
-  const source = new Client({ connectionString: process.env.POSTGRES_MIGRATION_URL, ssl: process.env.POSTGRES_MIGRATION_SSL === 'true' ? { rejectUnauthorized: false } : undefined });
+  const source = new Client({ connectionString: process.env.POSTGRES_MIGRATION_URL, ssl: process.env.POSTGRES_MIGRATION_SSL === 'true' ? true : undefined });
   await source.connect();
   if (shouldWrite) await connectDB();
   try {
@@ -300,6 +315,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error('Migration failed:', error.message);
+  console.error('Legacy migration failed.', { code: error.code || error.name || 'MIGRATION_ERROR' });
   process.exitCode = 1;
 });

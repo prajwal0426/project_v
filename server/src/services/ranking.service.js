@@ -77,7 +77,9 @@ export async function recalculateMonthlyRankings() {
 }
 
 export function startRankingCron() {
-  cron.schedule('0 2 1 * *', () => {
-    recalculateMonthlyRankings().catch((error) => console.error('Ranking cron failed', error));
+  return cron.schedule('0 2 1 * *', () => {
+    recalculateMonthlyRankings().catch((error) => {
+      console.error('Ranking cron failed', { code: error.code || error.name || 'RANKING_ERROR' });
+    });
   });
 }

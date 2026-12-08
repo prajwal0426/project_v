@@ -10,7 +10,7 @@ function hashSessionId(sessionId) {
 
 export async function createAdminSession(username, deviceId) {
   const sessionId = crypto.randomBytes(32).toString('base64url');
-  const token = signToken({ id: 'env-admin', role: 'admin', username, sid: sessionId, deviceId: String(deviceId) });
+  const token = signToken({ id: 'env-admin', role: 'admin', sid: sessionId, deviceId: String(deviceId) });
   const claims = jwt.decode(token);
 
   if (!claims?.exp) throw new Error('Admin session token is missing an expiration');

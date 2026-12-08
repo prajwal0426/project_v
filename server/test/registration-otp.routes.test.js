@@ -1,15 +1,19 @@
 import { randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { OAuth2Client } from 'google-auth-library';
+import jwt from 'jsonwebtoken';
 
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = randomBytes(32).toString('hex');
 process.env.EMAIL_OTP_SECRET = randomBytes(32).toString('hex');
+process.env.JWT_SECRET = randomBytes(32).toString('hex');
+process.env.EMAIL_OTP_SECRET = randomBytes(32).toString('hex');
 process.env.EMAIL_VERIFICATION_ENABLED = 'true';
 const { app } = await import('../src/app.js');
-const { User, Wallet } = await import('../src/models/index.js');
+const { Credential, GooglePendingRegistration, User, Wallet } = await import('../src/models/index.js');
 const { LEGAL_VERSIONS } = await import('../src/services/legal.service.js');
 const testPassword = randomBytes(24).toString('base64url');
 
@@ -100,12 +104,18 @@ test('disabled verification allows normal registration without OTP, rejects dupl
   process.env.EMAIL_VERIFICATION_ENABLED = 'false';
 
   const accounts = new Map();
+  const credentials = new Map();
   t.mock.method(User, 'create', async (fields) => {
     const key = fields.email.toLowerCase();
     if (accounts.has(key)) throw Object.assign(new Error('duplicate'), { code: 11000 });
     const account = { _id: '507f1f77bcf86cd799439011', ...fields };
     accounts.set(key, account);
     return account;
+  });
+  t.mock.method(Credential, 'create', async (fields) => {
+    const credential = { _id: '507f1f77bcf86cd799439021', ...fields };
+    credentials.set(fields.normalizedEmail, credential);
+    return credential;
   });
   t.mock.method(Wallet, 'updateOne', async () => ({ acknowledged: true }));
 
@@ -131,6 +141,7 @@ test('disabled verification allows normal registration without OTP, rejects dupl
     const registered = await response.json();
     assert.equal(registered.account.email, payload.email);
     assert.ok(registered.token);
+    assert.equal(jwt.verify(registered.token, process.env.JWT_SECRET).email, undefined);
 
     const duplicate = await fetch(`${baseUrl}/api/auth/user/register`, {
       method: 'POST',
@@ -139,7 +150,8 @@ test('disabled verification allows normal registration without OTP, rejects dupl
     });
     assert.equal(duplicate.status, 409);
 
-    t.mock.method(User, 'findOne', (filter) => ({ select: async () => accounts.get(filter.email) || null }));
+    t.mock.method(Credential, 'findOne', (filter) => ({ select: async () => credentials.get(filter.normalizedEmail) || null }));
+    t.mock.method(User, 'findById', async (id) => [...accounts.values()].find((account) => account._id === id) || null);
     t.mock.method(User, 'findByIdAndUpdate', async () => ({ acknowledged: true }));
     const login = await fetch(`${baseUrl}/api/auth/user/login`, {
       method: 'POST',
@@ -147,7 +159,9 @@ test('disabled verification allows normal registration without OTP, rejects dupl
       body: JSON.stringify({ email: payload.email, password: payload.password })
     });
     assert.equal(login.status, 200);
-    assert.ok((await login.json()).token);
+    const loginBody = await login.json();
+    assert.ok(loginBody.token);
+    assert.equal(jwt.verify(loginBody.token, process.env.JWT_SECRET).email, undefined);
 
     const requirements = await fetch(`${baseUrl}/api/auth/legal-requirements`);
     assert.equal((await requirements.json()).emailVerificationRequired, false);
@@ -175,8 +189,28 @@ test('Google sign-in remains available while disabled and first-time Google regi
   t.mock.method(OAuth2Client.prototype, 'verifyIdToken', async () => ({
     getPayload: () => ({ email: 'google-member@example.com', name: 'Google Member', sub: 'google-subject', email_verified: true })
   }));
-  t.mock.method(User, 'findOne', () => ({ select: async () => null }));
+  t.mock.method(Credential, 'findOne', () => ({ select: async () => null }));
+  const pendingRows = new Map();
+  t.mock.method(GooglePendingRegistration, 'create', async (fields) => {
+    const pending = { _id: '507f1f77bcf86cd799439031', ...fields };
+    pendingRows.set(fields.pendingIdHash, pending);
+    return pending;
+  });
+  t.mock.method(GooglePendingRegistration, 'findOne', (filter) => ({
+    select() { return this; },
+    lean: async () => {
+      const pending = pendingRows.get(filter.pendingIdHash);
+      return pending && pending.expiresAt > new Date() ? pending : null;
+    }
+  }));
+  t.mock.method(GooglePendingRegistration, 'deleteOne', async (filter) => {
+    for (const [hash, pending] of pendingRows) {
+      if (filter._id === pending._id || filter.pendingIdHash === hash) pendingRows.delete(hash);
+    }
+    return { acknowledged: true };
+  });
   t.mock.method(User, 'create', async (fields) => ({ _id: '507f1f77bcf86cd799439012', ...fields }));
+  t.mock.method(Credential, 'create', async (fields) => ({ _id: '507f1f77bcf86cd799439022', ...fields }));
   t.mock.method(User, 'findByIdAndUpdate', async () => ({ acknowledged: true }));
   t.mock.method(Wallet, 'updateOne', async () => ({ acknowledged: true }));
 
@@ -190,6 +224,18 @@ test('Google sign-in remains available while disabled and first-time Google regi
     const pending = await google.json();
     assert.equal(pending.account.emailVerificationRequired, false);
     assert.ok(pending.token);
+    const pendingClaims = jwt.verify(pending.token, process.env.JWT_SECRET);
+    assert.equal(pendingClaims.role, 'google-pending');
+    assert.match(pendingClaims.pendingRegistrationId, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(pendingClaims.email, undefined);
+    assert.equal(pendingClaims.name, undefined);
+    assert.equal(pendingClaims.googleSubject, undefined);
+
+    const session = await fetch(`${baseUrl}/api/auth/session`, {
+      headers: { Authorization: `Bearer ${pending.token}` }
+    });
+    assert.equal(session.status, 200);
+    assert.equal((await session.json()).account.email, 'google-member@example.com');
 
     const consent = await fetch(`${baseUrl}/api/auth/legal-consent`, {
       method: 'PATCH',
@@ -207,5 +253,6 @@ test('Google sign-in remains available while disabled and first-time Google regi
     const account = await consent.json();
     assert.equal(account.account.email, 'google-member@example.com');
     assert.ok(account.token);
+    assert.equal(pendingRows.size, 0);
   });
 });

@@ -1,4 +1,5 @@
 import { AdminDevice, AdminSecurityEvent } from '../models/index.js';
+import { getAdminAuthConfig } from '../config/admin-auth.js';
 import { revokeAdminDevice } from '../services/admin-device.service.js';
 
 const ADMIN_KEY = 'env-admin';
@@ -30,9 +31,10 @@ function serializeEvent(event) {
 
 export async function listAdminDevices(req, res, next) {
   try {
+    const adminAuditIds = [req.user.id, getAdminAuthConfig()?.username].filter(Boolean);
     const [devices, events] = await Promise.all([
       AdminDevice.find({ adminKey: ADMIN_KEY }).sort({ registeredAt: -1 }).limit(30).lean(),
-      AdminSecurityEvent.find({ adminId: req.user.username }).sort({ createdAt: -1 }).limit(25).lean()
+      AdminSecurityEvent.find({ adminId: { $in: adminAuditIds } }).sort({ createdAt: -1 }).limit(25).lean()
     ]);
 
     return res.json({
@@ -47,7 +49,7 @@ export async function listAdminDevices(req, res, next) {
 
 export async function revokeAdminDeviceAccess(req, res, next) {
   try {
-    const device = await revokeAdminDevice(req.params.deviceId, req.user.username);
+    const device = await revokeAdminDevice(req.params.deviceId, req.user.id);
     if (!device) return res.status(404).json({ message: 'Active Admin device not found' });
 
     return res.json({

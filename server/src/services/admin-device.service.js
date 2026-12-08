@@ -89,7 +89,7 @@ function deviceEvent({ adminId, type, device, message }) {
   });
 }
 
-export async function registerOrAuthorizeAdminDevice({ deviceToken, username, userAgent }) {
+export async function registerOrAuthorizeAdminDevice({ deviceToken, userAgent }) {
   await ensureDeviceIndexes();
 
   const now = new Date();
@@ -125,7 +125,7 @@ export async function registerOrAuthorizeAdminDevice({ deviceToken, username, us
 
   try {
     await deviceEvent({
-      adminId: username,
+      adminId: ADMIN_KEY,
       type: 'device_registered',
       device: newDevice,
       message: `New Admin device authorized: ${newDevice.name}.`

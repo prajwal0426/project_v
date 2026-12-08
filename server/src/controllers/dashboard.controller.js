@@ -5,7 +5,11 @@ import { paiseToInr } from '../services/wallet.service.js';
 
 function publicWallet(wallet) {
   if (!wallet) return { coinBalance: 0, inrBalance: 0, pendingInrBalance: 0 };
-  const { inrBalancePaise = 0, pendingInrBalancePaise = 0, ...rest } = wallet;
+  const inrBalancePaise = wallet.inrBalancePaise || 0;
+  const pendingInrBalancePaise = wallet.pendingInrBalancePaise || 0;
+  const rest = { ...wallet };
+  delete rest.operationLock;
+  delete rest.lastAppliedOperationId;
   return { ...rest, id: wallet._id, inrBalance: paiseToInr(inrBalancePaise), pendingInrBalance: paiseToInr(pendingInrBalancePaise) };
 }
 

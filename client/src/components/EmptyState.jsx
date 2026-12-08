@@ -1,8 +1,10 @@
+import { GlassCard } from './GlassPrimitives.jsx';
+
 export default function EmptyState({ title, message }) {
   return (
-    <div className="state-card glass">
+    <GlassCard className="state-card">
       <h3>{title}</h3>
       {message ? <p>{message}</p> : null}
-    </div>
+    </GlassCard>
   );
 }

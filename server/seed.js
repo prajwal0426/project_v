@@ -1,13 +1,7 @@
 
-import dotenv from 'dotenv';
-import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
-import { fileURLToPath } from 'node:url';
-
-// Load server/.env when this script is in server/scripts/
-dotenv.config({
-  path: fileURLToPath(new URL('./.env', import.meta.url))
-});
+import './src/config/env.js';
+import { closeDB, connectDB } from './src/config/db.js';
 
 // IMPORTANT: Adjust this import to the actual file containing
 // the Mongoose models you shared.
@@ -21,23 +15,25 @@ import {
   Transaction,
   Notification,
   AuditLog,
-  PasswordReset
+  PasswordReset,
+  Credential
 } from './src/models/index.js'; // Adjust the path as necessary 
 
 async function seedDatabase() {
+  if (process.env.SEED_DEMO_DATA !== 'true' || process.env.NODE_ENV === 'production') {
+    throw new Error('Demo seeding requires SEED_DEMO_DATA=true and a non-production environment.');
+  }
   if (!process.env.MONGODB_URI) {
     throw new Error('MONGODB_URI is missing from server/.env');
   }
+  if (!process.env.SEED_USER_PASSWORD || !process.env.SEED_COMPANY_PASSWORD) {
+    throw new Error('SEED_USER_PASSWORD and SEED_COMPANY_PASSWORD must be set for demo seeding.');
+  }
 
-  await mongoose.connect(process.env.MONGODB_URI);
-  console.log('Connected to MongoDB');
+  await connectDB();
 
-  // Demo-only credentials. Never use these in production.
-  const userPasswordHash = await bcrypt.hash('Vertex@123', 12);
-  const companyPasswordHash = await bcrypt.hash(
-    'Vertex@123',
-    12
-  );
+  const userPasswordHash = await bcrypt.hash(process.env.SEED_USER_PASSWORD, 12);
+  const companyPasswordHash = await bcrypt.hash(process.env.SEED_COMPANY_PASSWORD, 12);
 
   const legalConsent = {
     privacyPolicyAccepted: true,
@@ -54,12 +50,16 @@ async function seedDatabase() {
     {
       $set: {
         name: 'Prajwal',
-        passwordHash: userPasswordHash,
         dateOfBirth: new Date('2002-05-15'),
         role: 'user',
         ...legalConsent
       }
     },
+    { upsert: true, new: true, runValidators: true }
+  );
+  await Credential.findOneAndUpdate(
+    { accountType: 'user', accountId: user1._id },
+    { $set: { normalizedEmail: user1.email, passwordHash: userPasswordHash } },
     { upsert: true, new: true, runValidators: true }
   );
 
@@ -68,12 +68,16 @@ async function seedDatabase() {
     {
       $set: {
         name: 'Demo User Two',
-        passwordHash: userPasswordHash,
         dateOfBirth: new Date('2003-08-20'),
         role: 'user',
         ...legalConsent
       }
     },
+    { upsert: true, new: true, runValidators: true }
+  );
+  await Credential.findOneAndUpdate(
+    { accountType: 'user', accountId: user2._id },
+    { $set: { normalizedEmail: user2.email, passwordHash: userPasswordHash } },
     { upsert: true, new: true, runValidators: true }
   );
 
@@ -83,13 +87,17 @@ async function seedDatabase() {
     {
       $set: {
         name: 'Vertex Demo Technologies',
-        passwordHash: companyPasswordHash,
         profile: 'Sample company for testing VERTEX projects.',
         status: 'approved',
         role: 'company',
         ...legalConsent
       }
     },
+    { upsert: true, new: true, runValidators: true }
+  );
+  await Credential.findOneAndUpdate(
+    { accountType: 'company', accountId: company._id },
+    { $set: { normalizedEmail: company.email, passwordHash: companyPasswordHash } },
     { upsert: true, new: true, runValidators: true }
   );
 
@@ -300,18 +308,14 @@ async function seedDatabase() {
     auditLogs: 1,
     passwordResetRecords: 1
   });
-  console.log('Demo user email: demo.user1@example.com');
-  console.log('Demo password: VertexDemo@123');
-  console.log('Demo company email: demo.company@example.com');
-  console.log('Demo company password: VertexCompany@123');
   console.log('Submission ID:', submission._id.toString());
 }
 
 seedDatabase()
   .catch((error) => {
-    console.error('Seed failed:', error.message);
+    console.error('Seed failed:', { code: error.code || error.name || 'SEED_ERROR' });
     process.exitCode = 1;
   })
   .finally(async () => {
-    await mongoose.disconnect();
+    await closeDB();
   });
