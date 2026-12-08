@@ -353,9 +353,16 @@ export async function googleLogin(req, res, next) {
     let email, name, googleSubject;
 
     if (credential) {
+      const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim();
+      if (!googleClientId) {
+        const error = new Error('Google authentication is not configured.');
+        error.status = 503;
+        error.code = 'GOOGLE_AUTH_NOT_CONFIGURED';
+        throw error;
+      }
       let ticket;
       try {
-        ticket = await googleClient.verifyIdToken({ idToken: credential, audience: process.env.GOOGLE_CLIENT_ID });
+        ticket = await googleClient.verifyIdToken({ idToken: credential, audience: googleClientId });
       } catch (error) {
         if (isGoogleRequestTimeout(error)) {
           return res.status(504).json({ message: 'Google authentication timed out. Please try again.' });

@@ -24,6 +24,39 @@ async function withServer(run) {
   }
 }
 
+function withoutSmtpConfiguration(t) {
+  const names = ['EMAIL_VERIFICATION_ENABLED', 'EMAIL_OTP_SECRET', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_FROM'];
+  const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  t.after(() => {
+    for (const name of names) {
+      if (previous[name] === undefined) delete process.env[name];
+      else process.env[name] = previous[name];
+    }
+  });
+  process.env.EMAIL_VERIFICATION_ENABLED = 'true';
+  process.env.EMAIL_OTP_SECRET = randomBytes(32).toString('hex');
+  for (const name of names.slice(2)) delete process.env[name];
+}
+
+function withSmtpButWithoutOtpSecret(t) {
+  const names = ['EMAIL_VERIFICATION_ENABLED', 'EMAIL_OTP_SECRET', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_FROM'];
+  const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  t.after(() => {
+    for (const name of names) {
+      if (previous[name] === undefined) delete process.env[name];
+      else process.env[name] = previous[name];
+    }
+  });
+  process.env.EMAIL_VERIFICATION_ENABLED = 'true';
+  delete process.env.EMAIL_OTP_SECRET;
+  process.env.SMTP_HOST = 'mail.example.test';
+  process.env.SMTP_PORT = '587';
+  process.env.SMTP_FROM = 'noreply@example.test';
+  delete process.env.SMTP_SECURE;
+  delete process.env.SMTP_USER;
+  delete process.env.SMTP_PASSWORD;
+}
+
 test('registration OTP endpoint rejects malformed email addresses', async () => {
   await withServer(async (baseUrl) => {
     const requirements = await fetch(`${baseUrl}/api/auth/legal-requirements`);
@@ -36,6 +69,48 @@ test('registration OTP endpoint rejects malformed email addresses', async () => 
     });
     assert.equal(invalidResponse.status, 422);
   });
+});
+
+test('registration OTP reports an unavailable safe message and diagnostic code without SMTP configuration', async (t) => {
+  withoutSmtpConfiguration(t);
+  const logs = [];
+  t.mock.method(console, 'error', (...args) => logs.push(args));
+
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/auth/registration-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'otp-config@example.test' })
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { message: 'Email verification is temporarily unavailable.' });
+  });
+
+  const serializedLogs = JSON.stringify(logs);
+  assert.match(serializedLogs, /EMAIL_DELIVERY_NOT_CONFIGURED/);
+  assert.match(serializedLogs, /registration-otp\.service\.js/);
+  assert.equal(serializedLogs.includes('otp-config@example.test'), false);
+  assert.equal(serializedLogs.includes(process.env.EMAIL_OTP_SECRET), false);
+});
+
+test('registration OTP reports a missing OTP secret before accessing MongoDB', async (t) => {
+  withSmtpButWithoutOtpSecret(t);
+  const logs = [];
+  t.mock.method(console, 'error', (...args) => logs.push(args));
+
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/auth/registration-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'otp-secret-config@example.test' })
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { message: 'Email verification is temporarily unavailable.' });
+  });
+
+  const serializedLogs = JSON.stringify(logs);
+  assert.match(serializedLogs, /EMAIL_OTP_SECRET_NOT_CONFIGURED/);
+  assert.equal(serializedLogs.includes('otp-secret-config@example.test'), false);
 });
 
 test('OTP-specific rate limiting remains active when verification is enabled', async () => {
@@ -252,4 +327,71 @@ test('Google sign-in remains available while disabled and first-time Google regi
     assert.ok(account.token);
     assert.equal(pendingRows.size, 0);
   });
+});
+
+test('new Google registrations fail safely when email delivery is not configured', async (t) => {
+  withoutSmtpConfiguration(t);
+  const previousClientId = process.env.GOOGLE_CLIENT_ID;
+  process.env.GOOGLE_CLIENT_ID = 'test-client.apps.googleusercontent.com';
+  t.after(() => {
+    if (previousClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+    else process.env.GOOGLE_CLIENT_ID = previousClientId;
+  });
+  const logs = [];
+  let pendingCreated = false;
+  let pendingRemoved = false;
+
+  t.mock.method(console, 'error', (...args) => logs.push(args));
+  t.mock.method(OAuth2Client.prototype, 'verifyIdToken', async () => ({
+    getPayload: () => ({ email: 'google-config@example.test', name: 'Google Test', sub: 'test-google-subject', email_verified: true })
+  }));
+  t.mock.method(Credential, 'findOne', () => ({ select: async () => null }));
+  t.mock.method(GooglePendingRegistration, 'create', async (fields) => {
+    pendingCreated = true;
+    return { _id: 'test-pending-registration', ...fields };
+  });
+  t.mock.method(GooglePendingRegistration, 'deleteOne', async () => {
+    pendingRemoved = true;
+    return { acknowledged: true };
+  });
+
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential: 'test-google-credential' })
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { message: 'Email verification is temporarily unavailable.' });
+  });
+
+  assert.equal(pendingCreated, true);
+  assert.equal(pendingRemoved, true);
+  const serializedLogs = JSON.stringify(logs);
+  assert.match(serializedLogs, /EMAIL_DELIVERY_NOT_CONFIGURED/);
+  assert.equal(serializedLogs.includes('google-config@example.test'), false);
+  assert.equal(serializedLogs.includes(process.env.EMAIL_OTP_SECRET), false);
+});
+
+test('Google credential authentication fails closed when GOOGLE_CLIENT_ID is absent', async (t) => {
+  const previousClientId = process.env.GOOGLE_CLIENT_ID;
+  delete process.env.GOOGLE_CLIENT_ID;
+  t.after(() => {
+    if (previousClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+    else process.env.GOOGLE_CLIENT_ID = previousClientId;
+  });
+  const logs = [];
+  t.mock.method(console, 'error', (...args) => logs.push(args));
+
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential: 'test-google-credential' })
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { message: 'Google authentication is temporarily unavailable.' });
+  });
+
+  assert.match(JSON.stringify(logs), /GOOGLE_AUTH_NOT_CONFIGURED/);
 });

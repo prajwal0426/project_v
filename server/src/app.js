@@ -8,10 +8,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAdminAuthConfigurationStatus } from './config/admin-auth.js';
 import { closeDB, connectDB, databaseReadiness, getSafeMongoConnectionDiagnostics, isDatabaseReady } from './config/db.js';
+import { getEmailDeliveryConfigurationStatus } from './services/email.service.js';
 import { errorHandler, notFound } from './middleware/error.middleware.js';
 import routes from './routes/index.js';
 import { startRankingCron } from './services/ranking.service.js';
 import { startWalletOperationReconciliation } from './services/wallet-operation.service.js';
+import { isEmailOtpSecretConfigured } from './services/registration-otp.service.js';
 import { validateJwtConfiguration } from './services/token.service.js';
 
 export const app = express();
@@ -74,7 +76,13 @@ app.use(errorHandler);
 
 async function start() {
   validateJwtConfiguration();
-  console.info(`VERTEX email verification: ${isEmailVerificationEnabled() ? 'enabled' : 'disabled'} (source: ${EMAIL_VERIFICATION_SETTING_SOURCE})`);
+  console.info('VERTEX authentication configuration', {
+    emailVerificationEnabled: isEmailVerificationEnabled(),
+    emailVerificationSettingSource: EMAIL_VERIFICATION_SETTING_SOURCE,
+    emailOtpSecretConfigured: isEmailOtpSecretConfigured(),
+    ...getEmailDeliveryConfigurationStatus(),
+    googleClientIdConfigured: Boolean(process.env.GOOGLE_CLIENT_ID?.trim())
+  });
   console.info('VERTEX Admin authentication configuration', getAdminAuthConfigurationStatus());
   const server = app.listen(port, () => {
     console.log(`VERTEX API running on port ${port}`);

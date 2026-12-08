@@ -105,6 +105,30 @@ test('OTP policy is five minutes, five attempts, and at most five sends per hour
   assert.ok(indexes.some(([keys, options]) => keys.purgeAt === 1 && options.expireAfterSeconds === 0));
 });
 
+test('an invalid OTP secret fails closed before touching challenge persistence', async (t) => {
+  const previousEnabled = process.env.EMAIL_VERIFICATION_ENABLED;
+  const previousSecret = process.env.EMAIL_OTP_SECRET;
+  process.env.EMAIL_VERIFICATION_ENABLED = 'true';
+  delete process.env.EMAIL_OTP_SECRET;
+  t.after(() => {
+    if (previousEnabled === undefined) delete process.env.EMAIL_VERIFICATION_ENABLED;
+    else process.env.EMAIL_VERIFICATION_ENABLED = previousEnabled;
+    if (previousSecret === undefined) delete process.env.EMAIL_OTP_SECRET;
+    else process.env.EMAIL_OTP_SECRET = previousSecret;
+  });
+  const models = createFakeModels();
+  let indexCreationAttempted = false;
+  models.Challenge.createIndexes = async () => { indexCreationAttempted = true; };
+  const service = createRegistrationOtpService({ models, isDeliveryConfigured: () => true });
+
+  await assert.rejects(
+    service.issue({ email: 'secret-config@example.test' }),
+    (error) => error.status === 503 && error.code === 'EMAIL_OTP_SECRET_NOT_CONFIGURED'
+  );
+  assert.equal(indexCreationAttempted, false);
+  assert.equal(models.records.length, 0);
+});
+
 test('issues a 6-digit code without returning or storing the plaintext code', async () => {
   const { service, models, sent } = setup();
   const result = await service.issue({ email: 'student@university.edu' });

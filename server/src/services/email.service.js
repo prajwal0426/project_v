@@ -23,6 +23,22 @@ export function isEmailDeliveryConfigured() {
   return Boolean(smtpConfiguration());
 }
 
+export function getEmailDeliveryConfigurationStatus() {
+  const host = process.env.SMTP_HOST?.trim();
+  const user = process.env.SMTP_USER?.trim();
+  const password = process.env.SMTP_PASSWORD;
+  const from = process.env.SMTP_FROM?.trim() || user;
+  const rawPort = process.env.SMTP_PORT || '587';
+  const port = Number(rawPort);
+  return {
+    smtpHostConfigured: Boolean(host),
+    smtpPortValid: Number.isInteger(port) && port >= 1 && port <= 65535,
+    smtpFromConfigured: Boolean(from),
+    smtpAuthenticationPairValid: Boolean(user) === Boolean(password),
+    deliveryConfigured: Boolean(smtpConfiguration())
+  };
+}
+
 export async function sendRegistrationCode(email, code) {
   const config = smtpConfiguration();
   if (!config) {
@@ -74,9 +90,11 @@ export async function sendRegistrationCode(email, code) {
       text,
       html
     });
-  } catch {
+  } catch (cause) {
     const error = new Error('Unable to send the verification email. Please try again shortly.');
     error.status = 503;
+    error.code = 'EMAIL_DELIVERY_FAILED';
+    error.cause = cause;
     throw error;
   }
 }

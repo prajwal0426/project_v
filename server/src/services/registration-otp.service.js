@@ -11,18 +11,26 @@ const SEND_WINDOW_MS = 60 * 60 * 1000;
 const CHALLENGE_RETENTION_MS = 24 * 60 * 60 * 1000;
 const SESSION_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
-function serviceError(status, message) {
+function serviceError(status, message, code) {
   const error = new Error(message);
   error.status = status;
+  if (code) error.code = code;
   return error;
 }
 
-function secretKey() {
-  const secret = process.env.EMAIL_OTP_SECRET;
-  if (!secret || Buffer.byteLength(secret) < 32) {
-    throw serviceError(503, 'Email verification is not configured. Contact the VERTEX administrator.');
+export function isEmailOtpSecretConfigured() {
+  return typeof process.env.EMAIL_OTP_SECRET === 'string' && Buffer.byteLength(process.env.EMAIL_OTP_SECRET) >= 32;
+}
+
+function requireOtpSecret() {
+  if (!isEmailOtpSecretConfigured()) {
+    throw serviceError(503, 'Email verification is not configured. Contact the VERTEX administrator.', 'EMAIL_OTP_SECRET_NOT_CONFIGURED');
   }
-  return secret;
+  return process.env.EMAIL_OTP_SECRET;
+}
+
+function secretKey() {
+  return requireOtpSecret();
 }
 
 function keyedHash(purpose, value) {
@@ -114,8 +122,9 @@ export function createRegistrationOtpService({
     const now = clock();
     const normalizedEmail = String(email || '').trim().toLowerCase();
     if (!isDeliveryConfigured()) {
-      throw serviceError(503, 'Email verification is not configured. Contact the VERTEX administrator.');
+      throw serviceError(503, 'Email verification is not configured. Contact the VERTEX administrator.', 'EMAIL_DELIVERY_NOT_CONFIGURED');
     }
+    requireOtpSecret();
     await ensureIndexes();
 
     const emailHash = keyedHash('email', normalizedEmail);
@@ -177,12 +186,14 @@ export function createRegistrationOtpService({
 
     try {
       await sendEmail(normalizedEmail, code);
-    } catch {
+    } catch (cause) {
       await models.Challenge.updateOne(
         { _id: challenge._id, sessionHash },
         { $set: { otpHash: null, expiresAt: now, resendAfter: new Date(now.getTime() + REGISTRATION_OTP_RESEND_MS) } }
       );
-      throw serviceError(503, 'Unable to send the verification email. Please try again shortly.');
+      const error = serviceError(503, 'Unable to send the verification email. Please try again shortly.', 'EMAIL_DELIVERY_FAILED');
+      error.cause = cause;
+      throw error;
     }
 
     return { sessionToken: activeSession, ...responseWindow(now, challenge) };
@@ -194,8 +205,9 @@ export function createRegistrationOtpService({
     const now = clock();
     const normalizedEmail = String(email || '').trim().toLowerCase();
     if (!isDeliveryConfigured()) {
-      throw serviceError(503, 'Email verification is not configured. Contact the VERTEX administrator.');
+      throw serviceError(503, 'Email verification is not configured. Contact the VERTEX administrator.', 'EMAIL_DELIVERY_NOT_CONFIGURED');
     }
+    requireOtpSecret();
     await ensureIndexes();
 
     const sessionHash = SESSION_TOKEN_PATTERN.test(String(sessionToken || ''))
@@ -242,12 +254,14 @@ export function createRegistrationOtpService({
 
     try {
       await sendEmail(normalizedEmail, code);
-    } catch {
+    } catch (cause) {
       await models.Challenge.updateOne(
         { _id: updated._id, sessionHash },
         { $set: { otpHash: null, expiresAt: now, resendAfter: new Date(now.getTime() + REGISTRATION_OTP_RESEND_MS) } }
       );
-      throw serviceError(503, 'Unable to send the verification email. Please try again shortly.');
+      const error = serviceError(503, 'Unable to send the verification email. Please try again shortly.', 'EMAIL_DELIVERY_FAILED');
+      error.cause = cause;
+      throw error;
     }
 
     return responseWindow(now, updated);
@@ -261,6 +275,7 @@ export function createRegistrationOtpService({
     if (!SESSION_TOKEN_PATTERN.test(String(sessionToken || '')) || !/^\d{6}$/.test(String(otp || ''))) {
       throw serviceError(400, 'Invalid or expired verification code. Please request a new one.');
     }
+    requireOtpSecret();
     await ensureIndexes();
 
     const emailHash = keyedHash('email', normalizedEmail);
