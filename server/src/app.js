@@ -4,6 +4,8 @@ import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { closeDB, connectDB, isDatabaseReady } from './config/db.js';
 import { errorHandler, notFound } from './middleware/error.middleware.js';
 import routes from './routes/index.js';
@@ -80,7 +82,10 @@ async function start() {
   process.once('SIGTERM', () => { shutdown('SIGTERM').catch(() => process.exit(1)); });
 }
 
-if (process.env.NODE_ENV !== 'test') {
+const isMainModule = process.argv[1]
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule) {
   start().catch((error) => {
     console.error('Failed to start VERTEX API', error.message);
     process.exit(1);
