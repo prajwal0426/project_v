@@ -1,10 +1,11 @@
 import '../src/config/env.js';
 import mongoose from 'mongoose';
+import { buildUserMigrationPlan, buildWalletMigrationPlan, remapUserReferences } from './user-migration-plan.js';
 
 const CONFIRMATION = 'I_UNDERSTAND_THIS_WRITES_TO_MONGODB';
 const writeRequested = process.env.MONGODB_MIGRATION_WRITE === 'true';
 const writeMode = writeRequested && process.env.MONGODB_MIGRATION_CONFIRM === CONFIRMATION;
-const sourceName = process.env.MONGODB_SOURCE_DB || 'vertex';
+const sourceName = process.env.MONGODB_SOURCE_DB || 'test';
 const targetNames = {
   core: process.env.MONGODB_CORE_DB || 'vertex_core',
   control: process.env.MONGODB_CONTROL_DB || 'vertex_control',
@@ -27,7 +28,7 @@ const mapping = new Map([
   ['adminsecurityevents', ['vault', 'adminsecurityevents']]
 ]);
 const migrationOrder = [
-  'credentials', 'users', 'companies', 'projects', 'wallets', 'submissions', 'rankings',
+  'users', 'credentials', 'companies', 'projects', 'wallets', 'submissions', 'rankings',
   'transactions', 'walletoperations', 'notifications', 'notificationreceipts',
   'passwordresets', 'password_reset_requests', 'emailverificationchallenges',
   'email_verification_challenges', 'admindevices', 'admins', 'adminsessions',
@@ -66,6 +67,97 @@ function parseSourceDocument(sourceName, document) {
 
 function sourceCollectionFor(collections, normalizedName) {
   return collections.find((collection) => normalizedCollectionName(collection) === normalizedName);
+}
+
+async function countTargetIdMatches(sourceCollection, targetCollection, filter = {}) {
+  let batch = [];
+  let matches = 0;
+  const flush = async () => {
+    if (!batch.length) return;
+    matches += await targetCollection.countDocuments({ _id: { $in: batch } });
+    batch = [];
+  };
+  for await (const row of sourceCollection.find(filter, { projection: { _id: 1 } })) {
+    batch.push(row._id);
+    if (batch.length >= 500) await flush();
+  }
+  await flush();
+  return matches;
+}
+
+async function planUserWallets(sourceDb, targetCoreDb, sourceUsers, userMigrationPlan) {
+  const sourceIds = sourceUsers.map((user) => user._id);
+  const sourceWallets = await sourceDb.collection('wallets')
+    .find({ userId: { $in: sourceIds } }).toArray();
+  const targetWallets = await targetCoreDb.collection('wallets').find({ userId: { $exists: true, $ne: null } })
+    .project({
+      _id: 1, userId: 1, coinBalance: 1, inrBalancePaise: 1,
+      pendingInrBalancePaise: 1, lastAppliedOperationId: 1, 'operationLock.operationId': 1
+    }).toArray();
+  return buildWalletMigrationPlan({
+    sourceWallets,
+    targetWallets,
+    sourceToCanonicalUserId: userMigrationPlan.sourceToCanonicalUserId
+  });
+}
+
+async function buildUserRelatedFilters(sourceDb, targetCoreDb, targetControlDb, eligibleUserIds) {
+  const ids = eligibleUserIds;
+  const submissions = await sourceDb.collection('submissions')
+    .find({ userId: { $in: ids } }).project({ projectId: 1 }).toArray();
+  const wallets = await sourceDb.collection('wallets')
+    .find({ userId: { $in: ids } }).project({ _id: 1 }).toArray();
+  const transactions = await sourceDb.collection('transactions')
+    .find({ userId: { $in: ids } }).project({ _id: 1 }).toArray();
+  const receipts = await sourceDb.collection('notificationreceipts')
+    .find({ recipientRole: 'user', recipientId: { $in: ids } }).project({ notificationId: 1 }).toArray();
+  const uniqueIds = (values) => [...new Map(values.filter(Boolean).map((value) => [String(value), value])).values()];
+  const projectIds = uniqueIds(submissions.map((row) => row.projectId));
+  const notificationIds = uniqueIds(receipts.map((row) => row.notificationId));
+  const walletIds = wallets.map((row) => row._id);
+  const transactionIds = transactions.map((row) => row._id);
+
+  const candidateProjects = projectIds.length
+    ? await sourceDb.collection('projects').find({ _id: { $in: projectIds } }).project({ _id: 1, companyId: 1 }).toArray()
+    : [];
+  const targetProjects = projectIds.length
+    ? await targetCoreDb.collection('projects').find({ _id: { $in: projectIds } }).project({ _id: 1 }).toArray()
+    : [];
+  const alreadyPresentProjectIds = new Set(targetProjects.map((row) => String(row._id)));
+  const companyIds = uniqueIds(candidateProjects
+    .filter((project) => !alreadyPresentProjectIds.has(String(project._id)))
+    .map((project) => project.companyId));
+  const targetCompanies = companyIds.length
+    ? await targetControlDb.collection('companies').find({ _id: { $in: companyIds } }).project({ _id: 1 }).toArray()
+    : [];
+  const availableCompanyIds = new Set(targetCompanies.map((row) => String(row._id)));
+  const unresolvedProjectCompanies = candidateProjects.filter((project) =>
+    !alreadyPresentProjectIds.has(String(project._id)) && !availableCompanyIds.has(String(project.companyId))
+  ).length;
+
+  const notificationsFilter = {
+    $or: [
+      { userId: { $in: ids } },
+      { recipientRole: 'user', recipientId: { $in: ids } },
+      { _id: { $in: notificationIds } }
+    ]
+  };
+  const filters = new Map([
+    ['users', { _id: { $in: ids } }],
+    ['wallets', { userId: { $in: ids } }],
+    ['projects', { _id: { $in: projectIds } }],
+    ['submissions', { userId: { $in: ids } }],
+    ['rankings', { userId: { $in: ids } }],
+    ['transactions', { userId: { $in: ids } }],
+    ['walletoperations', { $or: [
+      { walletId: { $in: walletIds } },
+      { transactionId: { $in: transactionIds } }
+    ] }],
+    ['notifications', notificationsFilter],
+    ['notificationreceipts', { recipientRole: 'user', recipientId: { $in: ids } }]
+  ]);
+
+  return { filters, unresolvedProjectCompanies, linkedProjectCount: projectIds.length };
 }
 
 async function countReferences(sourceDb, collections) {
@@ -186,16 +278,17 @@ function indexOptions(index) {
   return options;
 }
 
-async function writeCollection(sourceDb, targetDb, sourceCollection, targetCollection) {
+async function writeCollection(sourceDb, targetDb, sourceCollection, targetCollection, filter = {}, transform = (row) => row) {
   const source = sourceDb.collection(sourceCollection);
   const target = targetDb.collection(targetCollection);
   let operations = [];
   let seen = 0;
-  const cursor = source.find({}).batchSize(250);
+  const cursor = source.find(filter).batchSize(250);
   for await (const document of cursor) {
     const transformed = parseSourceDocument(sourceCollection, document);
     for (const row of transformed) {
-      operations.push({ updateOne: { filter: { _id: row._id }, update: { $setOnInsert: row }, upsert: true } });
+      const remapped = transform(row);
+      operations.push({ updateOne: { filter: { _id: remapped._id }, update: { $setOnInsert: remapped }, upsert: true } });
     }
     seen += 1;
     if (operations.length >= 250) {
@@ -246,6 +339,35 @@ async function main() {
 
     const sourceDb = client.useDb(sourceName, { useCache: true }).db;
     const collections = (await sourceDb.listCollections({}, { nameOnly: true }).toArray()).map((collection) => collection.name);
+    const sourceUsersCollection = sourceCollectionFor(collections, 'users');
+    const sourceCredentialsCollection = sourceCollectionFor(collections, 'credentials');
+    const sourceUsers = sourceUsersCollection
+      ? await sourceDb.collection(sourceUsersCollection).find({}).toArray()
+      : [];
+    const sourceCredentials = sourceCredentialsCollection
+      ? await sourceDb.collection(sourceCredentialsCollection).find({ accountType: 'user' }).toArray()
+      : [];
+    const coreDb = client.useDb(targetNames.core, { useCache: true }).db;
+    const vaultDb = client.useDb(targetNames.vault, { useCache: true }).db;
+    const [targetUsers, targetCredentials] = await Promise.all([
+      coreDb.collection('users').find({}).toArray(),
+      vaultDb.collection('credentials').find({}).toArray()
+    ]);
+    const userMigrationPlan = buildUserMigrationPlan({
+      sourceUsers,
+      sourceCredentials,
+      targetUsers,
+      targetCredentials
+    });
+    const userWalletPlan = await planUserWallets(sourceDb, coreDb, sourceUsers, userMigrationPlan);
+    const controlDb = client.useDb(targetNames.control, { useCache: true }).db;
+    const userRelatedPlan = await buildUserRelatedFilters(
+      sourceDb,
+      coreDb,
+      controlDb,
+      userMigrationPlan.eligibleUserIds
+    );
+    if (sourceCredentialsCollection) userRelatedPlan.filters.set('credentials', { accountType: 'user' });
     const orderedCollections = [...collections].sort((left, right) => {
       const leftOrder = migrationOrder.indexOf(normalizedCollectionName(left));
       const rightOrder = migrationOrder.indexOf(normalizedCollectionName(right));
@@ -280,21 +402,62 @@ async function main() {
       const indexes = await collection.listIndexes().toArray();
       const count = await collection.countDocuments({});
       let targetCount = null;
+      let existingTargetIdMatches = null;
       if (target) {
         const targetDb = client.useDb(targetNames[target[0]], { useCache: true }).db;
-        targetCount = await targetDb.collection(target[1]).countDocuments({});
+        const targetCollection = targetDb.collection(target[1]);
+        targetCount = await targetCollection.countDocuments({});
+        existingTargetIdMatches = await countTargetIdMatches(collection, targetCollection, userRelatedPlan.filters.get(normalizedCollectionName(sourceCollection)) || {});
       }
+      const normalizedName = normalizedCollectionName(sourceCollection);
+      const migrationFilter = userRelatedPlan.filters.get(normalizedName);
+      const plannedSourceCount = migrationFilter ? await collection.countDocuments(migrationFilter) : null;
+      const userRelatedField = {
+        wallets: 'userId', submissions: 'userId', rankings: 'userId', transactions: 'userId'
+      }[normalizedName];
+      const relatedToLegacyUsers = userRelatedField
+        ? await collection.countDocuments({ [userRelatedField]: { $in: sourceUsers.map((user) => user._id) } })
+        : null;
+      const relatedToEligibleUsers = userRelatedField
+        ? await collection.countDocuments({ [userRelatedField]: { $in: userMigrationPlan.eligibleUserIds } })
+        : null;
       stats.push({
         sourceCollection,
         documentCount: count,
         indexes: indexes.map(({ name, key, unique, sparse, expireAfterSeconds }) => ({ name, key, unique: Boolean(unique), sparse: Boolean(sparse), expireAfterSeconds })),
         sampleShape: sample ? shape(sample) : null,
         target: target ? `${targetNames[target[0]]}.${target[1]}` : null,
-        existingTargetCount: targetCount
+        existingTargetCount: targetCount,
+        existingTargetIdMatches,
+        migrationScope: migrationFilter ? 'user-linked' : 'inventory-only',
+        plannedSourceCount,
+        newRecordsToInsert: normalizedName === 'users'
+          ? userMigrationPlan.profileInserts.length
+          : normalizedName === 'wallets'
+            ? userWalletPlan.newRecordsToInsert
+          : migrationFilter && target ? plannedSourceCount - existingTargetIdMatches : null,
+        ...(normalizedName === 'users' ? {
+          profileActions: userMigrationPlan.summary.profiles,
+          canonicalIdMappings: userMigrationPlan.summary.canonicalIdMappings,
+          identityConflicts: userMigrationPlan.summary.conflicts,
+          recordsCannotSafelyMigrate: userMigrationPlan.summary.cannotSafelyMigrate
+        } : {}),
+        ...(userRelatedField ? {
+          linkedToLegacyUsers: relatedToLegacyUsers,
+          linkedToEligibleUsers: relatedToEligibleUsers,
+          linkedToHeldUsers: relatedToLegacyUsers - relatedToEligibleUsers,
+          ...(normalizedName === 'wallets' ? {
+            existingTargetOwnerMatches: userWalletPlan.existingTargetOwnerMatches,
+            relationshipConflicts: userWalletPlan.conflicts
+          } : {})
+        } : {})
       });
     }
 
     if (writeMode) {
+      if (!userMigrationPlan.safeToWrite) throw new Error('User records have identity conflicts or unsupported credential data. Review the dry-run report before write mode.');
+      if (!userWalletPlan.safeToWrite) throw new Error('Wallet ownership or balances conflict with existing target records. Review the dry-run report before write mode.');
+      if (userRelatedPlan.unresolvedProjectCompanies) throw new Error('A user submission references a project whose company is not present in Control. Resolve the project dependency before write mode.');
       if (unknown.length) throw new Error(`Unmapped source collections must be reviewed first: ${unknown.join(', ')}`);
       if (aliasTargets.size) throw new Error(`Multiple source aliases map to one target. Consolidate first: ${[...aliasTargets].join(', ')}`);
       if ([...referenceSets.values()].some((result) => result.missing > 0 || result.invalidTypeCount > 0)) throw new Error('Source references are missing or not ObjectIds. Resolve them before write mode.');
@@ -308,48 +471,72 @@ async function main() {
       for (const sourceCollection of orderedCollections) {
         const target = mapping.get(normalizedCollectionName(sourceCollection));
         if (!target) continue;
-        await writeCollection(sourceDb, client.useDb(targetNames[target[0]], { useCache: true }).db, sourceCollection, target[1]);
-        if (['users', 'companies'].includes(normalizedCollectionName(sourceCollection))) {
-          const credentialsTarget = client.useDb(targetNames.vault, { useCache: true }).db.collection('credentials');
-          const cursor = sourceDb.collection(sourceCollection).find({});
-          for await (const document of cursor) {
-            const normalizedEmail = String(document.email || '').trim().toLowerCase();
-            if (!normalizedEmail || (!document.passwordHash && !document.googleSubject)) continue;
-            const accountType = normalizedCollectionName(sourceCollection) === 'companies' ? 'company' : 'user';
-            const sourceCredentialCollection = sourceCollectionFor(collections, 'credentials');
-            const separateCredential = sourceCredentialCollection
-              ? await sourceDb.collection(sourceCredentialCollection).findOne({ accountType, accountId: document._id }, { projection: { _id: 1 } })
-              : null;
-            if (separateCredential) continue;
-            await credentialsTarget.updateOne(
-              { _id: document._id },
-              { $setOnInsert: {
-                _id: document._id,
-                accountType,
-                accountId: document._id,
-                normalizedEmail,
-                ...(document.passwordHash ? { passwordHash: document.passwordHash } : {}),
-                ...(document.googleSubject ? { googleSubject: document.googleSubject } : {}),
-                createdAt: document.createdAt || new Date(),
-                updatedAt: document.updatedAt || new Date()
-              } },
-              { upsert: true }
-            );
-            const stored = await credentialsTarget.findOne({ _id: document._id }, { projection: { accountType: 1, accountId: 1, normalizedEmail: 1 } });
-            if (stored?.accountType !== accountType || String(stored?.accountId) !== String(document._id) || stored?.normalizedEmail !== normalizedEmail) {
-              throw new Error('An existing target credential conflicts with the source account. Resolve it before continuing.');
+        const normalizedName = normalizedCollectionName(sourceCollection);
+        const migrationFilter = userRelatedPlan.filters.get(normalizedName);
+        if (!migrationFilter) continue;
+        if (normalizedName === 'credentials') continue;
+        if (normalizedName === 'wallets') {
+          const walletIds = userWalletPlan.walletInserts.map((wallet) => wallet._id);
+          await writeCollection(
+            sourceDb,
+            client.useDb(targetNames[target[0]], { useCache: true }).db,
+            sourceCollection,
+            target[1],
+            { _id: { $in: walletIds } },
+            (row) => remapUserReferences(normalizedName, row, userMigrationPlan.sourceToCanonicalUserId)
+          );
+          continue;
+        }
+        if (normalizedName === 'users') {
+          const targetUsers = client.useDb(targetNames.core, { useCache: true }).db.collection('users');
+          const targetCredentials = client.useDb(targetNames.vault, { useCache: true }).db.collection('credentials');
+          for (const profile of userMigrationPlan.profileInserts) await targetUsers.insertOne(profile);
+          for (const credential of userMigrationPlan.credentialInserts) await targetCredentials.insertOne(credential);
+          for (const update of userMigrationPlan.credentialUpdates) {
+            const absentFieldConditions = Object.keys(update.fields).map((field) => ({
+              $or: [{ [field]: { $exists: false } }, { [field]: null }]
+            }));
+            const result = await targetCredentials.updateOne({
+              _id: update._id,
+              accountType: update.accountType,
+              accountId: update.accountId,
+              normalizedEmail: update.normalizedEmail,
+              $and: absentFieldConditions
+            }, { $set: update.fields });
+            if (!result.matchedCount) {
+              const stored = await targetCredentials.findOne({ _id: update._id });
+              if (Object.entries(update.fields).some(([field, value]) => stored?.[field] !== value)) {
+                throw new Error('Credential changed during migration; rerun a dry-run before continuing.');
+              }
             }
           }
+          continue;
         }
+        await writeCollection(
+          sourceDb,
+          client.useDb(targetNames[target[0]], { useCache: true }).db,
+          sourceCollection,
+          target[1],
+          migrationFilter,
+          (row) => remapUserReferences(normalizedName, row, userMigrationPlan.sourceToCanonicalUserId)
+        );
       }
     }
 
+    const userWalletMigrationSummary = Object.fromEntries(
+      Object.entries(userWalletPlan).filter(([key]) => key !== 'walletInserts')
+    );
     console.log(JSON.stringify({
       mode: writeMode ? 'write' : 'read-only dry-run',
       sourceDatabase: sourceName,
       availableDatabases: databaseList.databases.map((database) => database.name),
       targets: targetNames,
+      migrationScope: 'users and records linked to eligible user ObjectIds; other collections are inventory-only',
       collections: stats,
+      userMigration: userMigrationPlan.summary,
+      userWalletMigration: userWalletMigrationSummary,
+      unresolvedProjectCompanyReferences: userRelatedPlan.unresolvedProjectCompanies,
+      linkedProjectCount: userRelatedPlan.linkedProjectCount,
       referenceChecks: Object.fromEntries(referenceSets),
       duplicateAccountEmailCount,
       missingCredentialAccountCount,
