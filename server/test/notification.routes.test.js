@@ -1,9 +1,10 @@
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 
 process.env.NODE_ENV = 'test';
-process.env.JWT_SECRET = 'test-only-secret-not-used-outside-the-test-suite';
+process.env.JWT_SECRET = randomBytes(32).toString('hex');
 const { app } = await import('../src/app.js');
 const { signToken } = await import('../src/services/token.service.js');
 

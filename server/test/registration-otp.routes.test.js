@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -5,8 +6,8 @@ import { OAuth2Client } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
 
 process.env.NODE_ENV = 'test';
-process.env.JWT_SECRET = 'test-only-secret-not-used-outside-the-test-suite';
-process.env.EMAIL_OTP_SECRET = 'registration-otp-route-test-secret';
+process.env.JWT_SECRET = randomBytes(32).toString('hex');
+process.env.EMAIL_OTP_SECRET = randomBytes(32).toString('hex');
 process.env.EMAIL_VERIFICATION_ENABLED = 'true';
 const { app } = await import('../src/app.js');
 const { Credential, GooglePendingRegistration, User, Wallet } = await import('../src/models/index.js');
@@ -56,7 +57,7 @@ test('registration route rejects missing OTP and rejects a six-digit OTP without
     const payload = {
       name: 'Test Member',
       email: 'new-member@custom-domain.example',
-      password: 'long-enough-password',
+      password: randomBytes(24).toString('base64url'),
       dateOfBirth: '2000-01-01',
       privacyPolicyAccepted: 'true',
       termsAccepted: 'true',
@@ -118,7 +119,7 @@ test('disabled verification allows normal registration without OTP, rejects dupl
     const payload = {
       name: 'Test Member',
       email: 'new-member@custom-domain.example',
-      password: 'long-enough-password',
+      password: randomBytes(24).toString('base64url'),
       dateOfBirth: '2000-01-01',
       privacyPolicyAccepted: 'true',
       termsAccepted: 'true',

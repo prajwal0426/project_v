@@ -1,21 +1,34 @@
-import { MongoClient } from 'mongodb';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import mongoose from 'mongoose';
+import './env.js';
 
-const client = new MongoClient("mongodb+srv://prajwalthalathoti_db_user:VertexTest2026Secure@vertex-cluster.t1ltgio.mongodb.net/");
+export async function testMongoConnection() {
+  const uri = process.env.MONGODB_URI;
+  if (!uri) {
+    console.error('MongoDB connection test skipped: MONGODB_URI is not configured.');
+    process.exitCode = 1;
+    return false;
+  }
 
-export async function connectToMongoDB() {
+  let connection;
   try {
-    await client.connect();
-    console.log("You successfully connected to MongoDB!");
-    return client;
-  } catch (err) {
-    console.dir(err);
+    connection = mongoose.createConnection(uri, {
+      serverSelectionTimeoutMS: Number(process.env.MONGODB_SERVER_SELECTION_TIMEOUT_MS || 8000)
+    });
+    await connection.asPromise();
+    console.info('MongoDB connection test passed.');
+    return true;
+  } catch (error) {
+    console.error('MongoDB connection test failed:', error?.name || 'UnknownError');
+    process.exitCode = 1;
+    return false;
+  } finally {
+    if (connection) await connection.close().catch(() => {});
   }
 }
 
-// Call this only when your application terminates
-export async function disconnectFromMongoDB() {
-  await client.close();
-}
+const isMainModule = process.argv[1]
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
-await connectToMongoDB()
-// disconnectFromMongoDB();
+if (isMainModule) await testMongoConnection();

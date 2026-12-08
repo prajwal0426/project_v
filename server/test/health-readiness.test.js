@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -29,7 +30,7 @@ test('database-dependent auth requests receive 503 while API remains available',
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/user/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'user@example.test', password: 'not-a-real-password' })
+      body: JSON.stringify({ email: 'user@example.test', password: randomBytes(24).toString('base64url') })
     });
     assert.equal(response.status, 503);
     assert.deepEqual(await response.json(), { message: 'API database is temporarily unavailable' });

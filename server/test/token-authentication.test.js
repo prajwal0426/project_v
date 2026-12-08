@@ -1,9 +1,10 @@
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import jwt from 'jsonwebtoken';
 
 process.env.NODE_ENV = 'test';
-process.env.JWT_SECRET = 'test-only-secret-not-used-outside-the-test-suite';
+process.env.JWT_SECRET = randomBytes(32).toString('hex');
 process.env.JWT_EXPIRES_IN = '7d';
 
 const { authenticate, authorize } = await import('../src/middleware/auth.middleware.js');
@@ -43,9 +44,9 @@ test('JWT configuration requires a secret and a valid expiry duration', () => {
 
     process.env.NODE_ENV = 'production';
     process.env.JWT_EXPIRES_IN = '7d';
-    process.env.JWT_SECRET = 'a'.repeat(64);
+    process.env.JWT_SECRET = randomBytes(1).toString('hex').repeat(64);
     assert.throws(validateJwtConfiguration, /Production JWT_SECRET must be a strong/);
-    process.env.JWT_SECRET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    process.env.JWT_SECRET = randomBytes(32).toString('hex');
     assert.doesNotThrow(validateJwtConfiguration);
   } finally {
     process.env.NODE_ENV = originalMode;

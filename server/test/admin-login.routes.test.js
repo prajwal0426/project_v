@@ -1,12 +1,13 @@
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import jwt from 'jsonwebtoken';
 
 process.env.NODE_ENV = 'test';
-process.env.JWT_SECRET = 'admin-login-route-test-secret-long-enough';
-process.env.ADMIN_USERNAME = 'admin-route-test@example.test';
-process.env.ADMIN_PASSWORD = 'admin-route-test-password';
+process.env.JWT_SECRET = randomBytes(32).toString('hex');
+process.env.ADMIN_USERNAME = randomBytes(12).toString('hex');
+process.env.ADMIN_PASSWORD = randomBytes(32).toString('hex');
 const { app } = await import('../src/app.js');
 const { AdminDevice, AdminSecurityEvent, AdminSession } = await import('../src/models/index.js');
 
@@ -25,7 +26,7 @@ test('Admin login rejects incorrect credentials with the established response', 
     const response = await fetch(`${baseUrl}/api/auth/admin/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: process.env.ADMIN_USERNAME, password: 'incorrect-password' })
+      body: JSON.stringify({ username: process.env.ADMIN_USERNAME, password: randomBytes(24).toString('base64url') })
     });
     assert.equal(response.status, 401);
     assert.deepEqual(await response.json(), { message: 'Invalid admin credentials' });
@@ -43,7 +44,7 @@ test('Admin login fails closed with a safe configuration response if either cred
         const response = await fetch(`${baseUrl}/api/auth/admin/login`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: 'not-a-real-admin', password: 'not-a-real-password' })
+          body: JSON.stringify({ username: 'not-a-real-admin', password: randomBytes(24).toString('base64url') })
         });
         assert.equal(response.status, 503);
         return response.json();

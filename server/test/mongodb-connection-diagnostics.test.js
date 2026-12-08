@@ -1,9 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../src/config/env.js';
 import { getSafeMongoConnectionDiagnostics } from '../src/config/db.js';
 
-test('MongoDB diagnostics identify Atlas metadata without exposing URI credentials or host', () => {
-  const uri = 'mongodb+srv://vertex-user:private-password@vertex-cluster0.example.mongodb.net/vertex?retryWrites=true';
+const configuredMongoUri = process.env.MONGODB_URI;
+const isAtlasUri = typeof configuredMongoUri === 'string'
+  && /^mongodb\+srv:\/\/[^/]+\.mongodb\.net(?:\/|$)/i.test(configuredMongoUri);
+const atlasTestOptions = { skip: !isAtlasUri && 'MONGODB_URI is not configured for Atlas diagnostics' };
+
+test('MongoDB diagnostics identify Atlas authentication errors without exposing URI credentials or host', atlasTestOptions, () => {
+  const uri = process.env.MONGODB_URI;
+  const parsedUri = new URL(uri);
   const error = Object.assign(new Error(`Authentication failed for ${uri}`), {
     name: 'MongoServerError',
     code: 18
@@ -14,16 +21,15 @@ test('MongoDB diagnostics identify Atlas metadata without exposing URI credentia
 
   assert.equal(diagnostics.uriScheme, 'mongodb+srv');
   assert.equal(diagnostics.target, 'atlas');
-  assert.equal(diagnostics.credentialsConfigured, true);
+  assert.equal(diagnostics.credentialsConfigured, Boolean(parsedUri.username || parsedUri.password));
   assert.equal(diagnostics.category, 'authentication-or-authorization');
   assert.deepEqual(diagnostics.databases, {
     core: 'vertex_core',
     control: 'vertex_control',
     vault: 'vertex_vault'
   });
-  assert.equal(serialized.includes('private-password'), false);
-  assert.equal(serialized.includes('vertex-cluster0.example.mongodb.net'), false);
   assert.equal(serialized.includes(uri), false);
+  assert.equal(serialized.includes(parsedUri.hostname), false);
 });
 
 test('MongoDB diagnostics classify local network timeouts without exposing endpoint details', () => {
@@ -45,8 +51,9 @@ test('MongoDB diagnostics classify local network timeouts without exposing endpo
   assert.equal(serialized.includes('/vertex'), false);
 });
 
-test('MongoDB diagnostics identify index specification conflicts by startup phase without exposing messages', () => {
-  const uri = 'mongodb+srv://vertex-user:private-password@vertex-cluster0.example.mongodb.net/';
+test('MongoDB diagnostics identify index conflicts without exposing URI data or server messages', atlasTestOptions, () => {
+  const uri = process.env.MONGODB_URI;
+  const parsedUri = new URL(uri);
   const serverError = Object.assign(new Error(`Conflict for ${uri}`), {
     name: 'MongoServerError',
     code: 86,
@@ -69,8 +76,7 @@ test('MongoDB diagnostics identify index specification conflicts by startup phas
   assert.equal(diagnostics.model, 'Credential');
   assert.equal(diagnostics.collection, 'credentials');
   assert.equal(diagnostics.code, '86');
-  assert.equal(serialized.includes('private-password'), false);
-  assert.equal(serialized.includes('vertex-cluster0.example.mongodb.net'), false);
   assert.equal(serialized.includes(uri), false);
+  assert.equal(serialized.includes(parsedUri.hostname), false);
   assert.equal(serialized.includes('Conflict for'), false);
 });

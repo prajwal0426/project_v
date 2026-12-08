@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -9,7 +10,7 @@ import {
 } from '../src/services/registration-otp.service.js';
 import { EmailVerificationChallenge } from '../src/models/index.js';
 
-process.env.EMAIL_OTP_SECRET = 'registration-otp-unit-test-secret';
+process.env.EMAIL_OTP_SECRET = randomBytes(32).toString('hex');
 
 function clone(value) {
   return value ? structuredClone(value) : null;

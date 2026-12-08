@@ -4,6 +4,8 @@ import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { getAdminAuthConfigurationStatus } from './config/admin-auth.js';
 import { closeDB, connectDB, databaseReadiness, getSafeMongoConnectionDiagnostics, isDatabaseReady } from './config/db.js';
 import { errorHandler, notFound } from './middleware/error.middleware.js';
@@ -100,7 +102,10 @@ async function start() {
   process.once('SIGTERM', () => { shutdown('SIGTERM').catch(() => process.exit(1)); });
 }
 
-if (process.env.NODE_ENV !== 'test') {
+const isMainModule = process.argv[1]
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule && process.env.NODE_ENV !== 'test') {
   start().catch((error) => {
     const errorName = typeof error?.name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,80}$/.test(error.name)
       ? error.name
