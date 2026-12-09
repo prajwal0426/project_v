@@ -251,12 +251,18 @@ test('disabled verification allows normal registration without OTP, rejects dupl
 });
 
 test('Google sign-in remains available while disabled and first-time Google registration completes consent without OTP', async (t) => {
-  const previous = process.env.EMAIL_VERIFICATION_ENABLED;
+  const previous = {
+    emailVerificationEnabled: process.env.EMAIL_VERIFICATION_ENABLED,
+    googleClientId: process.env.GOOGLE_CLIENT_ID
+  };
   t.after(() => {
-    if (previous === undefined) delete process.env.EMAIL_VERIFICATION_ENABLED;
-    else process.env.EMAIL_VERIFICATION_ENABLED = previous;
+    if (previous.emailVerificationEnabled === undefined) delete process.env.EMAIL_VERIFICATION_ENABLED;
+    else process.env.EMAIL_VERIFICATION_ENABLED = previous.emailVerificationEnabled;
+    if (previous.googleClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+    else process.env.GOOGLE_CLIENT_ID = previous.googleClientId;
   });
   process.env.EMAIL_VERIFICATION_ENABLED = 'false';
+  process.env.GOOGLE_CLIENT_ID = 'test-client.apps.googleusercontent.com';
 
   t.mock.method(OAuth2Client.prototype, 'verifyIdToken', async () => ({
     getPayload: () => ({ email: 'google-member@example.com', name: 'Google Member', sub: 'google-subject', email_verified: true })
