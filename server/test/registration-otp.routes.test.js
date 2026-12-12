@@ -262,11 +262,15 @@ test('Google sign-in remains available while disabled and first-time Google regi
     else process.env.GOOGLE_CLIENT_ID = previous.googleClientId;
   });
   process.env.EMAIL_VERIFICATION_ENABLED = 'false';
-  process.env.GOOGLE_CLIENT_ID = 'test-client.apps.googleusercontent.com';
+  process.env.GOOGLE_CLIENT_ID = '123456789012-testwebclient.apps.googleusercontent.com';
 
-  t.mock.method(OAuth2Client.prototype, 'verifyIdToken', async () => ({
-    getPayload: () => ({ email: 'google-member@example.com', name: 'Google Member', sub: 'google-subject', email_verified: true })
-  }));
+  let verifiedAudience;
+  t.mock.method(OAuth2Client.prototype, 'verifyIdToken', async ({ audience }) => {
+    verifiedAudience = audience;
+    return {
+      getPayload: () => ({ email: 'google-member@example.com', name: 'Google Member', sub: 'google-subject', email_verified: true })
+    };
+  });
   t.mock.method(Credential, 'findOne', () => ({ select: async () => null }));
   const pendingRows = new Map();
   t.mock.method(GooglePendingRegistration, 'create', async (fields) => {
@@ -299,6 +303,7 @@ test('Google sign-in remains available while disabled and first-time Google regi
       body: JSON.stringify({ credential: 'test-google-credential' })
     });
     assert.equal(google.status, 200);
+    assert.equal(verifiedAudience, process.env.GOOGLE_CLIENT_ID);
     const pending = await google.json();
     assert.equal(pending.account.emailVerificationRequired, false);
     assert.ok(pending.token);
@@ -400,4 +405,37 @@ test('Google credential authentication fails closed when GOOGLE_CLIENT_ID is abs
   });
 
   assert.match(JSON.stringify(logs), /GOOGLE_AUTH_NOT_CONFIGURED/);
+});
+
+test('Google verification failures do not expose OAuth tokens or client configuration', async (t) => {
+  const previousClientId = process.env.GOOGLE_CLIENT_ID;
+  const clientId = '123456789012-testwebclient.apps.googleusercontent.com';
+  const credential = 'synthetic-google-token-for-safe-error-test';
+  const internalMessage = `Google verification failed for ${clientId} and ${credential}`;
+  process.env.GOOGLE_CLIENT_ID = clientId;
+  t.after(() => {
+    if (previousClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+    else process.env.GOOGLE_CLIENT_ID = previousClientId;
+  });
+
+  const logs = [];
+  t.mock.method(console, 'error', (...args) => logs.push(args));
+  t.mock.method(OAuth2Client.prototype, 'verifyIdToken', async () => {
+    throw Object.assign(new Error(internalMessage), { code: 'INVALID_ID_TOKEN' });
+  });
+
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential })
+    });
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { message: 'Server error' });
+  });
+
+  const diagnostics = JSON.stringify(logs);
+  assert.equal(diagnostics.includes(clientId), false);
+  assert.equal(diagnostics.includes(credential), false);
+  assert.equal(diagnostics.includes(internalMessage), false);
 });

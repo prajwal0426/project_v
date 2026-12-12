@@ -2753,6 +2753,21 @@ a.contact-card-detail:hover {
   box-shadow: 0 0 18px rgba(161, 55, 255, 0.26);
 }
 
+.vertex-google:disabled,
+.vertex-google:disabled:hover {
+  cursor: not-allowed;
+  opacity: 0.58;
+  box-shadow: none;
+}
+
+.vertex-google-config-message {
+  margin: 8px 0 0;
+  color: #c0b9cc;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  text-align: center;
+}
+
 .vertex-google img {
   width: 22px;
   height: 22px;

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useGoogleLogin } from '@react-oauth/google';
+import { GOOGLE_AUTH_CONFIGURATION_MESSAGE, googleClientId } from '../config/google-auth.js';
 import LegalDocumentModal from '../components/LegalDocumentModal.jsx';
 import HowItWorksModal from '../components/HowItWorksModal.jsx';
 import SupportModal from '../components/SupportModal.jsx';
@@ -61,6 +62,20 @@ function XIcon() {
 
 function landingFor(role) {
   return role === 'company' ? 'company' : 'dashboard';
+}
+
+function GoogleLoginAction({ onSuccess }) {
+  const requestGoogleLogin = useGoogleLogin({
+    onSuccess,
+    onError: () => console.error('Google OAuth request failed.')
+  });
+
+  return (
+    <button className="vertex-google" type="button" onClick={() => requestGoogleLogin()}>
+      <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt="" />
+      Continue with Google
+    </button>
+  );
 }
 
 export default function LoginPage({ bright, setBright, authMode = null, onAuthenticated, onAuthNavigate }) {
@@ -126,24 +141,21 @@ export default function LoginPage({ bright, setBright, authMode = null, onAuthen
     return () => { active = false; };
   }, []);
 
-  const googleLogin = useGoogleLogin({
-    onSuccess: async (tokenResponse) => {
-      try {
-        const legalConsent = isRegister ? {
-          privacyPolicyAccepted: privacyAccepted,
-          termsAccepted,
-          ageConfirmed,
-          privacyPolicyVersion: legalVersions.privacyPolicy,
-          termsVersion: legalVersions.terms
-        } : {};
-        const user = await loginWithGoogle(tokenResponse, legalConsent);
-        onAuthenticated?.(landingFor(user?.role || 'user'));
-      } catch (error) {
-        console.error('Google login failed:', error);
-      }
-    },
-    onError: () => console.error('Google Login Failed')
-  });
+  async function handleGoogleSuccess(tokenResponse) {
+    try {
+      const legalConsent = isRegister ? {
+        privacyPolicyAccepted: privacyAccepted,
+        termsAccepted,
+        ageConfirmed,
+        privacyPolicyVersion: legalVersions.privacyPolicy,
+        termsVersion: legalVersions.terms
+      } : {};
+      const user = await loginWithGoogle(tokenResponse, legalConsent);
+      onAuthenticated?.(landingFor(user?.role || 'user'));
+    } catch {
+      console.error('Google login request failed.');
+    }
+  }
 
   function openLegalDocument(event, documentType) {
     event.preventDefault();
@@ -426,7 +438,22 @@ export default function LoginPage({ bright, setBright, authMode = null, onAuthen
               ) : null}
             </form>
 
-            {!otpStep && (!isRegister || (role === 'user' && legalAccepted)) ? <><div className="vertex-divider"><span>OR</span></div><button className="vertex-google" type="button" onClick={() => googleLogin()}><img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt="" />Continue with Google</button></> : null}
+            {!otpStep && (!isRegister || (role === 'user' && legalAccepted)) ? (
+              <>
+                <div className="vertex-divider"><span>OR</span></div>
+                {googleClientId ? (
+                  <GoogleLoginAction onSuccess={handleGoogleSuccess} />
+                ) : (
+                  <div className="vertex-google-unavailable">
+                    <button className="vertex-google" type="button" disabled>
+                      <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt="" />
+                      Continue with Google
+                    </button>
+                    <p className="vertex-google-config-message" role="status">{GOOGLE_AUTH_CONFIGURATION_MESSAGE}</p>
+                  </div>
+                )}
+              </>
+            ) : null}
 
             <p className="vertex-mode-switch">{isRegister ? 'Already have an account?' : "Don't have an account?"} <button type="button" onClick={() => switchMode(isRegister ? 'login' : 'register')}>{isRegister ? 'Sign In' : 'Sign Up'}</button></p>
 
