@@ -3,6 +3,7 @@ dist
 .env
 .env*
 !.env.example
+/client/.env
 /server/.env
 uploads/*
 !uploads/.gitkeep
